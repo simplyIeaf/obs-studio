@@ -1,3 +1,4 @@
+#import <Accelerate/Accelerate.h>
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
@@ -143,7 +144,7 @@ static UIView *host_view(void)
 	view.scrollView.backgroundColor = UIColor.clearColor;
 	view.scrollView.scrollEnabled = NO;
 	view.userInteractionEnabled = NO;
-	view.alpha = 0.01;
+	view.alpha = 1.0;
 	view.layer.zPosition = -1000;
 
 	self.webView = view;
@@ -267,20 +268,8 @@ static UIView *host_view(void)
 	CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), cg);
 	CGContextRelease(ctx);
 
-	for (size_t i = 0; i < size; i += 4) {
-		uint32_t alpha = pixels[i + 3];
-
-		if (alpha == 255 || alpha == 0) {
-			if (alpha == 0)
-				pixels[i] = pixels[i + 1] = pixels[i + 2] = 0;
-			continue;
-		}
-
-		for (size_t c = 0; c < 3; c++) {
-			uint32_t value = (pixels[i + c] * 255 + alpha / 2) / alpha;
-			pixels[i + c] = value > 255 ? 255 : (uint8_t)value;
-		}
-	}
+	vImage_Buffer buffer = {pixels, (vImagePixelCount)height, (vImagePixelCount)width, (size_t)width * 4};
+	vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, kvImageNoFlags);
 
 	pthread_mutex_lock(&browser_mutex);
 	if (!self.dead) {

@@ -92,6 +92,10 @@ static AMediaCodec *start_codec(const struct encoder_config *config, bool full)
 	AMediaFormat_setInt32(format, "color-standard", config->color_standard);
 	AMediaFormat_setInt32(format, "color-range", config->color_range);
 	AMediaFormat_setInt32(format, "color-transfer", 3);
+	AMediaFormat_setInt32(format, "priority", 0);
+	AMediaFormat_setInt32(format, "operating-rate",
+			      (int32_t)((config->fps_num + config->fps_den / 2) / config->fps_den));
+	AMediaFormat_setInt32(format, "low-latency", 1);
 
 	if (full) {
 		AMediaFormat_setInt32(format, "bitrate-mode", config->bitrate_mode);

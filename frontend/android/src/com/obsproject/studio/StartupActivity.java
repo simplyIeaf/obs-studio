@@ -16,7 +16,6 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 
 public class StartupActivity extends Activity {
@@ -60,13 +59,6 @@ public class StartupActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         statusParams.topMargin = (int) (6 * density);
         column.addView(status, statusParams);
-
-        ProgressBar progress = new ProgressBar(context);
-        progress.setIndeterminate(true);
-        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams((int) (40 * density),
-                (int) (40 * density));
-        progressParams.topMargin = (int) (20 * density);
-        column.addView(progress, progressParams);
 
         FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(0xFF17171A);

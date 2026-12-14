@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -53,8 +54,21 @@ public class ObsActivity extends QtActivity {
         System.loadLibrary("android-capture");
         super.onCreate(savedInstanceState);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        enableSustainedPerformance();
         showSplash();
         installImeFix();
+    }
+
+    private void enableSustainedPerformance() {
+        try {
+            PowerManager power = (PowerManager) getSystemService(POWER_SERVICE);
+            if (power != null && power.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Sustained performance mode is unavailable", error);
+        }
     }
 
     private void prepareEnvironment() {

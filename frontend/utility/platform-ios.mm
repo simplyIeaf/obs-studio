@@ -309,12 +309,6 @@ void IOSShowSplash()
         logo.layer.cornerRadius = 26;
         logo.layer.masksToBounds = YES;
 
-        UIActivityIndicatorView *spinner =
-            [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-        spinner.translatesAutoresizingMaskIntoConstraints = NO;
-        spinner.color = UIColor.whiteColor;
-        [spinner startAnimating];
-
         UILabel *label = [[UILabel alloc] init];
         label.translatesAutoresizingMaskIntoConstraints = NO;
         label.text = @"Loading OBS Studio";
@@ -323,7 +317,6 @@ void IOSShowSplash()
 
         [controller.view addSubview:logo];
         [controller.view addSubview:label];
-        [controller.view addSubview:spinner];
 
         [NSLayoutConstraint activateConstraints:@[
             [logo.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
@@ -332,8 +325,6 @@ void IOSShowSplash()
             [logo.heightAnchor constraintEqualToConstant:120],
             [label.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
             [label.topAnchor constraintEqualToAnchor:logo.bottomAnchor constant:24],
-            [spinner.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
-            [spinner.topAnchor constraintEqualToAnchor:label.bottomAnchor constant:16],
         ]];
 
         window.rootViewController = controller;
@@ -345,6 +336,7 @@ void IOSShowSplash()
 void IOSHideSplash()
 {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [UIApplication sharedApplication].idleTimerDisabled = YES;
         UIWindow *window = splashWindow;
         if (!window)
             return;

@@ -501,6 +501,10 @@ bool OBSBasic::InitBasicConfigDefaults()
 
 	uint32_t cx = primaryScreen->size().width();
 	uint32_t cy = primaryScreen->size().height();
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	cx = 1920;
+	cy = 1080;
+#endif
 
 	cx *= devicePixelRatioF();
 	cy *= devicePixelRatioF();
@@ -717,7 +721,12 @@ bool OBSBasic::InitBasicConfigDefaults()
 
 	/* use a default scaled resolution that has a pixel count no higher
 	 * than 1280x720 */
-	while (((scale_cx * scale_cy) > (1280 * 720)) && scaled_vals[i] > 0.0) {
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	const uint32_t default_pixel_limit = 1280 * 720;
+#else
+	const uint32_t default_pixel_limit = 1280 * 720;
+#endif
+	while (((scale_cx * scale_cy) > default_pixel_limit) && scaled_vals[i] > 0.0) {
 		double scale = scaled_vals[i++];
 		scale_cx = uint32_t(double(cx) / scale);
 		scale_cy = uint32_t(double(cy) / scale);
@@ -735,10 +744,17 @@ bool OBSBasic::InitBasicConfigDefaults()
 		config_save_safe(activeConfiguration, "tmp", nullptr);
 	}
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	const char *default_fps = "60";
+	const uint32_t default_fps_value = 60;
+#else
+	const char *default_fps = "30";
+	const uint32_t default_fps_value = 30;
+#endif
 	config_set_default_uint(activeConfiguration, "Video", "FPSType", 0);
-	config_set_default_string(activeConfiguration, "Video", "FPSCommon", "30");
-	config_set_default_uint(activeConfiguration, "Video", "FPSInt", 30);
-	config_set_default_uint(activeConfiguration, "Video", "FPSNum", 30);
+	config_set_default_string(activeConfiguration, "Video", "FPSCommon", default_fps);
+	config_set_default_uint(activeConfiguration, "Video", "FPSInt", default_fps_value);
+	config_set_default_uint(activeConfiguration, "Video", "FPSNum", default_fps_value);
 	config_set_default_uint(activeConfiguration, "Video", "FPSDen", 1);
 	config_set_default_string(activeConfiguration, "Video", "ScaleType", "bicubic");
 	config_set_default_string(activeConfiguration, "Video", "ColorFormat", "NV12");
@@ -783,6 +799,35 @@ void OBSBasic::InitBasicConfigDefaults2()
 					  SIMPLE_ENCODER_ANDROID_HEVC);
 		config_set_default_string(activeConfiguration, "SimpleOutput", "RecQuality", "Small");
 	}
+
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	config_set_default_string(activeConfiguration, "SimpleOutput", "RecQuality", "HQ");
+
+	if (!config_get_bool(App()->GetUserConfig(), "General", "MobileRecordingTuned2")) {
+		uint32_t base_cx = 1920;
+		uint32_t base_cy = 1080;
+		config_set_uint(activeConfiguration, "Video", "BaseCX", base_cx);
+		config_set_uint(activeConfiguration, "Video", "BaseCY", base_cy);
+		uint32_t out_cx = base_cx;
+		uint32_t out_cy = base_cy;
+		int step = 0;
+		while (((out_cx * out_cy) > (1280 * 720)) && scaled_vals[step] > 0.0) {
+			double scale = scaled_vals[step++];
+			out_cx = uint32_t(double(base_cx) / scale);
+			out_cy = uint32_t(double(base_cy) / scale);
+		}
+
+		config_set_uint(activeConfiguration, "Video", "OutputCX", out_cx);
+		config_set_uint(activeConfiguration, "Video", "OutputCY", out_cy);
+		config_set_string(activeConfiguration, "Video", "FPSCommon", "60");
+		config_set_uint(activeConfiguration, "Video", "FPSType", 0);
+		config_set_string(activeConfiguration, "SimpleOutput", "RecQuality", "HQ");
+		config_save_safe(activeConfiguration, "tmp", nullptr);
+
+		config_set_bool(App()->GetUserConfig(), "General", "MobileRecordingTuned2", true);
+		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+	}
+#endif
 
 #ifdef OBS_IOS
 	if (EncoderAvailable("com.apple.videotoolbox.videoencoder.ave.avc")) {

@@ -508,10 +508,16 @@ void SimpleOutput::UpdateRecordingSettings_nvenc_hevc_av1(int cqp)
 
 void SimpleOutput::UpdateRecordingSettings_apple(int quality)
 {
+	const struct video_output_info *voi = video_output_get_info(obs_get_video());
+	const double pixels = (double)config_get_uint(main->Config(), "Video", "OutputCX") *
+			      (double)config_get_uint(main->Config(), "Video", "OutputCY");
+	const double bitsPerPixel = quality >= 70 ? 0.25 : 0.15;
+	const int bitrate = (int)(pixels * voi->fps_num / voi->fps_den * bitsPerPixel / 1000.0);
+
 	OBSDataAutoRelease settings = obs_data_create();
-	obs_data_set_string(settings, "rate_control", "CRF");
+	obs_data_set_string(settings, "rate_control", "CBR");
 	obs_data_set_string(settings, "profile", "high");
-	obs_data_set_int(settings, "quality", quality);
+	obs_data_set_int(settings, "bitrate", bitrate);
 
 	obs_encoder_update(videoRecording, settings);
 }
@@ -519,10 +525,16 @@ void SimpleOutput::UpdateRecordingSettings_apple(int quality)
 #ifdef ENABLE_HEVC
 void SimpleOutput::UpdateRecordingSettings_apple_hevc(int quality)
 {
+	const struct video_output_info *voi = video_output_get_info(obs_get_video());
+	const double pixels = (double)config_get_uint(main->Config(), "Video", "OutputCX") *
+			      (double)config_get_uint(main->Config(), "Video", "OutputCY");
+	const double bitsPerPixel = quality >= 70 ? 0.18 : 0.11;
+	const int bitrate = (int)(pixels * voi->fps_num / voi->fps_den * bitsPerPixel / 1000.0);
+
 	OBSDataAutoRelease settings = obs_data_create();
-	obs_data_set_string(settings, "rate_control", "CRF");
+	obs_data_set_string(settings, "rate_control", "CBR");
 	obs_data_set_string(settings, "profile", "main");
-	obs_data_set_int(settings, "quality", quality);
+	obs_data_set_int(settings, "bitrate", bitrate);
 
 	obs_encoder_update(videoRecording, settings);
 }
@@ -536,7 +548,7 @@ void SimpleOutput::UpdateRecordingSettings_android(double bitsPerPixel)
 	const int bitrate = (int)(pixels * voi->fps_num / voi->fps_den * bitsPerPixel / 1000.0);
 
 	OBSDataAutoRelease settings = obs_data_create();
-	obs_data_set_string(settings, "rate_control", "VBR");
+	obs_data_set_string(settings, "rate_control", "CBR");
 	obs_data_set_string(settings, "profile", "high");
 	obs_data_set_int(settings, "bitrate", bitrate);
 
