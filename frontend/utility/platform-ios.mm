@@ -298,33 +298,41 @@ void IOSShowSplash()
         UIWindow *window = windowScene ? [[UIWindow alloc] initWithWindowScene:windowScene]
                                        : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
         window.windowLevel = UIWindowLevelAlert + 1000;
-        window.backgroundColor = [UIColor colorWithRed:0.09 green:0.09 blue:0.10 alpha:1.0];
+        UIColor *background = [UIColor colorWithRed:0x17 / 255.0 green:0x17 / 255.0 blue:0x1A / 255.0 alpha:1.0];
+        window.backgroundColor = background;
 
         UIViewController *controller = [[UIViewController alloc] init];
-        controller.view.backgroundColor = window.backgroundColor;
+        controller.view.backgroundColor = background;
 
         UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60"]];
         logo.translatesAutoresizingMaskIntoConstraints = NO;
         logo.contentMode = UIViewContentModeScaleAspectFit;
-        logo.layer.cornerRadius = 26;
-        logo.layer.masksToBounds = YES;
 
-        UILabel *label = [[UILabel alloc] init];
-        label.translatesAutoresizingMaskIntoConstraints = NO;
-        label.text = @"Loading OBS Studio";
-        label.textColor = UIColor.whiteColor;
-        label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        UILabel *title = [[UILabel alloc] init];
+        title.text = @"OBS Studio";
+        title.textColor = UIColor.whiteColor;
+        title.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
+        title.textAlignment = NSTextAlignmentCenter;
 
-        [controller.view addSubview:logo];
-        [controller.view addSubview:label];
+        UILabel *status = [[UILabel alloc] init];
+        status.text = @"Loading";
+        status.textColor = [UIColor colorWithRed:0xB0 / 255.0 green:0xB0 / 255.0 blue:0xB8 / 255.0 alpha:1.0];
+        status.font = [UIFont systemFontOfSize:14];
+        status.textAlignment = NSTextAlignmentCenter;
+
+        UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[ logo, title, status ]];
+        column.translatesAutoresizingMaskIntoConstraints = NO;
+        column.axis = UILayoutConstraintAxisVertical;
+        column.alignment = UIStackViewAlignmentCenter;
+        [column setCustomSpacing:16 afterView:logo];
+        [column setCustomSpacing:6 afterView:title];
+        [controller.view addSubview:column];
 
         [NSLayoutConstraint activateConstraints:@[
-            [logo.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
-            [logo.centerYAnchor constraintEqualToAnchor:controller.view.centerYAnchor constant:-50],
-            [logo.widthAnchor constraintEqualToConstant:120],
-            [logo.heightAnchor constraintEqualToConstant:120],
-            [label.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
-            [label.topAnchor constraintEqualToAnchor:logo.bottomAnchor constant:24],
+            [logo.widthAnchor constraintEqualToConstant:96],
+            [logo.heightAnchor constraintEqualToConstant:96],
+            [column.centerXAnchor constraintEqualToAnchor:controller.view.centerXAnchor],
+            [column.centerYAnchor constraintEqualToAnchor:controller.view.centerYAnchor],
         ]];
 
         window.rootViewController = controller;

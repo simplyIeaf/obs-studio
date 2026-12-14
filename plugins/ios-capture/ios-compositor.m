@@ -24,7 +24,13 @@ struct snapshot {
 	long refs;
 	uint32_t width;
 	uint32_t height;
+	enum video_format format;
+	bool full_range;
+	bool premultiplied;
 	uint8_t *data;
+	uint8_t *data_chroma;
+	uint32_t linesize;
+	uint32_t linesize_chroma;
 };
 
 struct snapshot_entry {
@@ -50,6 +56,7 @@ struct compose_context {
 	size_t held_count;
 	size_t wanted_count;
 	size_t visible_count;
+	size_t fresh_count;
 	uint32_t base_width;
 	uint32_t base_height;
 	uint32_t out_width;
@@ -105,6 +112,7 @@ static void snapshot_release(struct snapshot *snapshot)
 
 	if (last) {
 		bfree(snapshot->data);
+		bfree(snapshot->data_chroma);
 		bfree(snapshot);
 	}
 }
@@ -203,6 +211,10 @@ static void snapshot_capture(struct snapshot_entry *entry, obs_source_t *source,
 	snapshot->refs = 1;
 	snapshot->width = width;
 	snapshot->height = height;
+	snapshot->format = VIDEO_FORMAT_BGRA;
+	snapshot->full_range = true;
+	snapshot->premultiplied = true;
+	snapshot->linesize = width * 4;
 	snapshot->data = bmalloc((size_t)width * height * 4);
 	for (uint32_t y = 0; y < height; y++)
 		memcpy(snapshot->data + (size_t)y * width * 4, mapped + (size_t)y * linesize, (size_t)width * 4);
@@ -217,6 +229,68 @@ static void snapshot_capture(struct snapshot_entry *entry, obs_source_t *source,
 	snapshot_release(old);
 }
 
+static struct snapshot *snapshot_from_frame(const struct obs_source_frame *frame)
+{
+	bool nv12 = frame->format == VIDEO_FORMAT_NV12;
+	bool packed = frame->format == VIDEO_FORMAT_BGRA || frame->format == VIDEO_FORMAT_BGRX ||
+		      frame->format == VIDEO_FORMAT_RGBA;
+	if ((!nv12 && !packed) || !frame->width || !frame->height || !frame->data[0])
+		return NULL;
+	if (nv12 && !frame->data[1])
+		return NULL;
+
+	struct snapshot *snapshot = bzalloc(sizeof(*snapshot));
+	snapshot->refs = 1;
+	snapshot->width = frame->width;
+	snapshot->height = frame->height;
+	snapshot->format = frame->format;
+	snapshot->full_range = frame->full_range;
+	snapshot->premultiplied = false;
+	snapshot->linesize = frame->linesize[0];
+	snapshot->data = bmemdup(frame->data[0], (size_t)frame->linesize[0] * frame->height);
+	if (nv12) {
+		snapshot->linesize_chroma = frame->linesize[1];
+		snapshot->data_chroma = bmemdup(frame->data[1], (size_t)frame->linesize[1] * (frame->height / 2));
+	}
+	return snapshot;
+}
+
+static void snapshot_store(obs_source_t *source, struct snapshot *snapshot)
+{
+	if (!snapshot)
+		return;
+
+	struct snapshot *old = NULL;
+	bool stored = false;
+
+	pthread_mutex_lock(&snapshot_mutex);
+	struct snapshot_entry *entry = NULL;
+	for (size_t i = 0; i < snapshot_count; i++) {
+		if (snapshot_entries[i].source == source) {
+			entry = &snapshot_entries[i];
+			break;
+		}
+	}
+	if (!entry && snapshot_count < MAX_SNAPSHOTS) {
+		entry = &snapshot_entries[snapshot_count++];
+		memset(entry, 0, sizeof(*entry));
+		entry->source = source;
+		entry->seen = true;
+	}
+	if (entry) {
+		old = entry->snapshot;
+		entry->snapshot = snapshot;
+		stored = true;
+	}
+	pthread_mutex_unlock(&snapshot_mutex);
+
+	if (!stored) {
+		snapshot_release(snapshot);
+		return;
+	}
+	snapshot_release(old);
+}
+
 static bool snapshot_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 {
 	UNUSED_PARAMETER(scene);
@@ -226,7 +300,7 @@ static bool snapshot_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param
 		return true;
 
 	obs_source_t *source = obs_sceneitem_get_source(item);
-	if (!source || (obs_source_get_output_flags(source) & OBS_SOURCE_ASYNC_VIDEO))
+	if (!source)
 		return true;
 
 	uint32_t width = obs_source_get_width(source);
@@ -292,6 +366,18 @@ static void snapshot_pass(void *param)
 	}
 }
 
+static uint64_t last_signature;
+
+static uint64_t hash_bytes(uint64_t hash, const void *data, size_t size)
+{
+	const uint8_t *bytes = data;
+	for (size_t i = 0; i < size; i++) {
+		hash ^= bytes[i];
+		hash *= 1099511628211ULL;
+	}
+	return hash;
+}
+
 static bool compose_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 {
 	UNUSED_PARAMETER(scene);
@@ -328,8 +414,18 @@ static bool compose_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 		return true;
 
 	struct obs_source_frame *frame = obs_source_get_frame(source);
-	if (!frame)
+	if (!frame) {
+		struct snapshot *cached = snapshot_acquire(source);
+		if (!cached)
+			return true;
+
+		struct held_frame *held = &context->held[context->held_count++];
+		memset(held, 0, sizeof(*held));
+		held->snapshot = cached;
+		obs_sceneitem_get_crop(item, &held->crop);
+		obs_sceneitem_get_box_transform(item, &held->box);
 		return true;
+	}
 
 	obs_source_t *held_source = obs_source_get_ref(source);
 	if (!held_source) {
@@ -337,7 +433,11 @@ static bool compose_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 		return true;
 	}
 
+	snapshot_store(source, snapshot_from_frame(frame));
+	context->fresh_count++;
+
 	struct held_frame *held = &context->held[context->held_count++];
+	memset(held, 0, sizeof(*held));
 	held->source = held_source;
 	held->frame = frame;
 	obs_sceneitem_get_crop(item, &held->crop);
@@ -468,13 +568,15 @@ static bool draw_item(struct held_frame *held, struct compose_context *context, 
 	if (held->snapshot) {
 		memset(&snapshot_frame, 0, sizeof(snapshot_frame));
 		snapshot_frame.data[0] = held->snapshot->data;
-		snapshot_frame.linesize[0] = held->snapshot->width * 4;
+		snapshot_frame.data[1] = held->snapshot->data_chroma;
+		snapshot_frame.linesize[0] = held->snapshot->linesize;
+		snapshot_frame.linesize[1] = held->snapshot->linesize_chroma;
 		snapshot_frame.width = held->snapshot->width;
 		snapshot_frame.height = held->snapshot->height;
-		snapshot_frame.format = VIDEO_FORMAT_BGRA;
-		snapshot_frame.full_range = true;
+		snapshot_frame.format = held->snapshot->format;
+		snapshot_frame.full_range = held->snapshot->full_range;
 		frame = &snapshot_frame;
-		premultiplied = true;
+		premultiplied = held->snapshot->premultiplied;
 	}
 
 	if (!frame || box->x.y != 0.0f || box->y.x != 0.0f || box->x.x == 0.0f || box->y.y == 0.0f)
@@ -643,10 +745,21 @@ static void compose_once(void)
 
 		bool full = ovi.range == VIDEO_RANGE_FULL;
 
-		if (context.wanted_count > 0 && context.held_count == 0 && have_frame) {
+		uint64_t signature = 1469598103934665603ULL;
+		signature = hash_bytes(signature, &scene_source, sizeof(scene_source));
+		signature = hash_bytes(signature, &context.held_count, sizeof(context.held_count));
+		for (size_t i = 0; i < context.held_count; i++) {
+			struct held_frame *held = &context.held[i];
+			signature = hash_bytes(signature, &held->snapshot, sizeof(held->snapshot));
+			signature = hash_bytes(signature, &held->crop, sizeof(held->crop));
+			signature = hash_bytes(signature, &held->box, sizeof(held->box));
+		}
+
+		if (context.fresh_count == 0 && have_frame && signature == last_signature) {
 			obs_external_video_submit(luma_buffer, width, chroma_buffer, width, width, height);
 			goto release;
 		}
+		last_signature = signature;
 
 		if (compose_fast(&context, width, height, full)) {
 			obs_external_video_submit(luma_buffer, width, chroma_buffer, width, width, height);
@@ -703,6 +816,7 @@ static void *compositor_main(void *unused)
 
 	while (compositor_running) {
 		if (!obs_get_external_video_mode()) {
+			have_frame = false;
 			os_sleep_ms(20);
 			continue;
 		}

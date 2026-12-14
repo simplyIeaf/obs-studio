@@ -36,6 +36,7 @@
 #include <QFontDatabase>
 #ifndef OBS_IOS
 #include <QProcess>
+#include <QTimer>
 #endif
 #include <QPushButton>
 #include <curl/curl.h>
@@ -696,11 +697,21 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 			blog(LOG_INFO, "Command Line Arguments: %s", stor.str().c_str());
 		}
 
+#ifdef OBS_IOS
+		QTimer::singleShot(0, &program, [&program, &prof]() {
+			if (!program.OBSInit()) {
+				program.exit(0);
+				return;
+			}
+			prof.Stop();
+		});
+#else
 		if (!program.OBSInit()) {
 			return 0;
 		}
 
 		prof.Stop();
+#endif
 
 		ret = program.exec();
 
