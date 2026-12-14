@@ -23,6 +23,8 @@
 #include <QTimer>
 #if defined(__ANDROID__) || defined(OBS_IOS)
 #include <QDialog>
+#include <QPainterPath>
+#include <QRegion>
 #include <QGuiApplication>
 #include <QMouseEvent>
 #include <QScreen>
@@ -1417,13 +1419,19 @@ bool OBSApp::OBSInit()
 					break;
 				dialog->setProperty("obsMobileDialog", true);
 				dialog->setWindowFlag(Qt::FramelessWindowHint, true);
-				dialog->setAttribute(Qt::WA_TranslucentBackground, true);
 				dialog->setStyleSheet(dialog->styleSheet() +
 						      "\nQDialog[obsMobileDialog=\"true\"] {"
 						      " background-color: palette(window);"
 						      " border: 1px solid palette(mid);"
-						      " border-radius: 12px;"
 						      " }");
+				break;
+			}
+			case QEvent::Resize: {
+				if (!dialog->property("obsMobileDialog").toBool())
+					break;
+				QPainterPath path;
+				path.addRoundedRect(QRectF(dialog->rect()), 12, 12);
+				dialog->setMask(QRegion(path.toFillPolygon().toPolygon()));
 				break;
 			}
 			case QEvent::Show: {

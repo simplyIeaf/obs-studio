@@ -243,7 +243,14 @@ static UIWindow *key_window(void)
 		}
 	}
 
-	return UIApplication.sharedApplication.windows.firstObject;
+	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+		if ([scene isKindOfClass:[UIWindowScene class]]) {
+			UIWindow *first = ((UIWindowScene *)scene).windows.firstObject;
+			if (first)
+				return first;
+		}
+	}
+	return nil;
 }
 
 void ios_broadcast_launch_picker(void)

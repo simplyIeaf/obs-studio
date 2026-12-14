@@ -147,8 +147,15 @@ static UIViewController *topViewController()
             break;
     }
 
-    if (!window)
-        window = UIApplication.sharedApplication.windows.firstObject;
+    if (!window) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                window = ((UIWindowScene *)scene).windows.firstObject;
+                if (window)
+                    break;
+            }
+        }
+    }
 
     UIViewController *controller = window.rootViewController;
     while (controller.presentedViewController)

@@ -61,7 +61,14 @@ static UIView *host_view(void)
 		}
 	}
 
-	return UIApplication.sharedApplication.windows.firstObject;
+	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+		if ([scene isKindOfClass:[UIWindowScene class]]) {
+			UIWindow *first = ((UIWindowScene *)scene).windows.firstObject;
+			if (first)
+				return first;
+		}
+	}
+	return nil;
 }
 
 @implementation IOSBrowser

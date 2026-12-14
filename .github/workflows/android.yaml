@@ -137,7 +137,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    name: Universal APK
+    name: Build Universal .APK
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
