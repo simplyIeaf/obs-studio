@@ -1,0 +1,102 @@
+name: iOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: Xcode version
+        default: "16.4"
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: "6.9.3"
+
+jobs:
+  build:
+    name: iOS arm64
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          sudo xcode-select -s "/Applications/Xcode_${{ inputs.xcode || '16.4' }}.app" || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install host tools
+        run: brew install ninja nasm pkg-config
+
+      - name: Install desktop Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          arch: clang_64
+          dir: ${{ runner.temp }}/qt
+
+      - name: Install iOS Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: ios
+          dir: ${{ runner.temp }}/qt
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ios-deps/arm64
+          key: ios-deps-arm64-${{ hashFiles('.github/scripts/ios/build-deps.sh') }}
+
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash .github/scripts/ios/build-deps.sh
+
+      - name: Cache extra dependencies
+        id: extra
+        uses: actions/cache@v4
+        with:
+          path: ios-deps-extra/arm64
+          key: ios-deps-extra-arm64-${{ hashFiles('.github/scripts/ios/build-extra-deps.sh') }}
+
+      - name: Build extra dependencies
+        if: steps.extra.outputs.cache-hit != 'true'
+        run: bash .github/scripts/ios/build-extra-deps.sh
+
+      - name: Build .IPA
+        env:
+          QT_IOS: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/ios
+          QT_HOST_PATH: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/macos
+        run: bash .github/scripts/ios/build-ipa.sh
+
+      - name: Locate IPA
+        id: ipa
+        run: echo "path=$(ls dist/obs-studio-v*.ipa | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.ipa.outputs.path }}
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: obs-studio-ios-build-logs
+          path: |
+            build_ios/build.log
+            build_ios/all-targets.log
+          if-no-files-found: ignore

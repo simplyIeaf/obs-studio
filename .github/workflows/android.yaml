@@ -1,0 +1,209 @@
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: "6.9.3"
+  NDK_VERSION: "27.2.12479018"
+
+jobs:
+  build:
+    name: ${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            qt-arch: android_arm64_v8a
+            qt-dir: android_arm64_v8a
+          - abi: armeabi-v7a
+            qt-arch: android_armv7
+            qt-dir: android_armv7
+          - abi: x86_64
+            qt-arch: android_x86_64
+            qt-dir: android_x86_64
+          - abi: x86
+            qt-arch: android_x86
+            qt-dir: android_x86
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build nasm pkg-config
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK and NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install desktop Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          dir: ${{ runner.temp }}/qt
+
+      - name: Install Android Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: all_os
+          target: android
+          arch: ${{ matrix.qt-arch }}
+          dir: ${{ runner.temp }}/qt
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: android-deps/${{ matrix.abi }}
+          key: android-deps-${{ matrix.abi }}-${{ env.NDK_VERSION }}-${{ hashFiles('.github/scripts/android/build-deps.sh') }}
+
+      - name: Build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash .github/scripts/android/build-deps.sh ${{ matrix.abi }}
+
+      - name: Cache extra dependencies
+        id: extra
+        uses: actions/cache@v4
+        with:
+          path: android-deps-extra/${{ matrix.abi }}
+          key: android-deps-extra-${{ matrix.abi }}-${{ env.NDK_VERSION }}-${{ hashFiles('.github/scripts/android/build-extra-deps.sh') }}
+
+      - name: Build extra dependencies
+        if: steps.extra.outputs.cache-hit != 'true'
+        run: bash .github/scripts/android/build-extra-deps.sh ${{ matrix.abi }}
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ matrix.abi }}-${{ env.QT_VERSION }}-${{ hashFiles('.github/workflows/android.yaml') }}
+          restore-keys: |
+            gradle-${{ matrix.abi }}-${{ env.QT_VERSION }}-
+
+      - name: Use a Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirror.gradle" <<'EOF'
+          allprojects {
+              buildscript.repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+              repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+          }
+          EOF
+
+      - name: Build .APK
+        env:
+          QT_ANDROID: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/${{ matrix.qt-dir }}
+          QT_HOST_PATH: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/gcc_64
+        run: bash .github/scripts/android/build-apk.sh ${{ matrix.abi }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project-${{ matrix.abi }}
+          path: handoff/project-${{ matrix.abi }}.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+
+  package:
+    name: Universal APK
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Install Android Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: all_os
+          target: android
+          arch: android_arm64_v8a
+          dir: ${{ runner.temp }}/qt
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-package-${{ env.QT_VERSION }}-${{ hashFiles('.github/workflows/android.yaml') }}
+          restore-keys: |
+            gradle-arm64-v8a-${{ env.QT_VERSION }}-
+            gradle-package-${{ env.QT_VERSION }}-
+
+      - name: Use a Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirror.gradle" <<'EOF'
+          allprojects {
+              buildscript.repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+              repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+          }
+          EOF
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: project-*
+          path: handoff
+          merge-multiple: true
+
+      - name: Merge ABIs into one APK
+        run: bash .github/scripts/android/package-apk.sh handoff
+
+      - name: Locate APK
+        id: apk
+        run: echo "path=$(ls dist/obs-studio-v*.apk | head -n 1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.apk.outputs.path }}
+          archive: false
+          if-no-files-found: error

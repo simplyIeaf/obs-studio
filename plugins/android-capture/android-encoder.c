@@ -1,0 +1,524 @@
+#include "android-capture.h"
+
+#include <errno.h>
+#include <string.h>
+
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaFormat.h>
+#include <util/darray.h>
+
+#define COLOR_I420 19
+#define COLOR_NV12 21
+
+#define BITRATE_VBR 1
+#define BITRATE_CBR 2
+
+#define PROFILE_AVC_BASELINE 1
+#define PROFILE_AVC_MAIN 2
+#define PROFILE_AVC_HIGH 8
+#define PROFILE_HEVC_MAIN 1
+
+#define FLAG_KEY_FRAME 1
+#define FLAG_CODEC_CONFIG 2
+
+#define INFO_FORMAT_CHANGED -2
+
+#define INPUT_TIMEOUT_US 50000
+#define OUTPUT_TIMEOUT_US 10000
+
+#define MIME_AVC "video/avc"
+#define MIME_HEVC "video/hevc"
+
+struct android_encoder {
+	obs_encoder_t *encoder;
+	AMediaCodec *codec;
+	DARRAY(uint8_t) header;
+	DARRAY(uint8_t) packet;
+	int color_format;
+	int width;
+	int height;
+	int stride;
+	int slice_height;
+};
+
+struct encoder_config {
+	const char *mime;
+	int width;
+	int height;
+	uint32_t fps_num;
+	uint32_t fps_den;
+	int bitrate;
+	int bitrate_mode;
+	int profile;
+	int keyint;
+	int color_format;
+	int color_standard;
+	int color_range;
+};
+
+static bool codec_is_hardware(AMediaCodec *codec)
+{
+	char *name = NULL;
+	bool hardware = false;
+
+	if (AMediaCodec_getName(codec, &name) != AMEDIA_OK || !name)
+		return false;
+
+	hardware = strncmp(name, "c2.android.", 11) != 0 && strncmp(name, "OMX.google.", 11) != 0;
+	AMediaCodec_releaseName(codec, name);
+	return hardware;
+}
+
+static AMediaCodec *start_codec(const struct encoder_config *config, bool full)
+{
+	AMediaCodec *codec = AMediaCodec_createEncoderByType(config->mime);
+	if (!codec)
+		return NULL;
+
+	if (!codec_is_hardware(codec)) {
+		AMediaCodec_delete(codec);
+		return NULL;
+	}
+
+	AMediaFormat *format = AMediaFormat_new();
+	AMediaFormat_setString(format, "mime", config->mime);
+	AMediaFormat_setInt32(format, "width", config->width);
+	AMediaFormat_setInt32(format, "height", config->height);
+	AMediaFormat_setInt32(format, "color-format", config->color_format);
+	AMediaFormat_setInt32(format, "bitrate", config->bitrate);
+	AMediaFormat_setInt32(format, "frame-rate", (int32_t)((config->fps_num + config->fps_den / 2) / config->fps_den));
+	AMediaFormat_setInt32(format, "i-frame-interval", config->keyint);
+	AMediaFormat_setInt32(format, "max-bframes", 0);
+	AMediaFormat_setInt32(format, "color-standard", config->color_standard);
+	AMediaFormat_setInt32(format, "color-range", config->color_range);
+	AMediaFormat_setInt32(format, "color-transfer", 3);
+
+	if (full) {
+		AMediaFormat_setInt32(format, "bitrate-mode", config->bitrate_mode);
+		AMediaFormat_setInt32(format, "profile", config->profile);
+	}
+
+	media_status_t status =
+		AMediaCodec_configure(codec, format, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+	AMediaFormat_delete(format);
+
+	if (status == AMEDIA_OK)
+		status = AMediaCodec_start(codec);
+
+	if (status != AMEDIA_OK) {
+		AMediaCodec_delete(codec);
+		return NULL;
+	}
+
+	return codec;
+}
+
+static AMediaCodec *open_codec(struct encoder_config *config)
+{
+	static const int formats[] = {COLOR_NV12, COLOR_I420};
+
+	for (size_t i = 0; i < 2; i++) {
+		config->color_format = formats[i];
+
+		AMediaCodec *codec = start_codec(config, true);
+		if (!codec)
+			codec = start_codec(config, false);
+		if (codec)
+			return codec;
+	}
+
+	return NULL;
+}
+
+static bool probe(const char *mime, int profile)
+{
+	struct encoder_config config = {
+		.mime = mime,
+		.width = 1280,
+		.height = 720,
+		.fps_num = 30,
+		.fps_den = 1,
+		.bitrate = 4000000,
+		.bitrate_mode = BITRATE_CBR,
+		.profile = profile,
+		.keyint = 2,
+		.color_standard = 1,
+		.color_range = 2,
+	};
+
+	AMediaCodec *codec = open_codec(&config);
+	if (!codec)
+		return false;
+
+	char *name = NULL;
+	if (AMediaCodec_getName(codec, &name) == AMEDIA_OK && name) {
+		blog(LOG_INFO, "[android-capture] Hardware encoder for %s: %s", mime, name);
+		AMediaCodec_releaseName(codec, name);
+	}
+
+	AMediaCodec_stop(codec);
+	AMediaCodec_delete(codec);
+	return true;
+}
+
+static const char *h264_name(void *unused)
+{
+	UNUSED_PARAMETER(unused);
+	return obs_module_text("Encoder.H264");
+}
+
+static const char *hevc_name(void *unused)
+{
+	UNUSED_PARAMETER(unused);
+	return obs_module_text("Encoder.HEVC");
+}
+
+static void read_layout(struct android_encoder *enc)
+{
+	enc->stride = enc->width;
+	enc->slice_height = enc->height;
+
+	AMediaFormat *format = AMediaCodec_getInputFormat(enc->codec);
+	if (!format)
+		return;
+
+	int32_t value = 0;
+	if (AMediaFormat_getInt32(format, "stride", &value) && value >= enc->width)
+		enc->stride = value;
+	if (AMediaFormat_getInt32(format, "slice-height", &value) && value >= enc->height)
+		enc->slice_height = value;
+
+	AMediaFormat_delete(format);
+}
+
+static void encoder_destroy(void *data)
+{
+	struct android_encoder *enc = data;
+
+	if (enc->codec) {
+		AMediaCodec_stop(enc->codec);
+		AMediaCodec_delete(enc->codec);
+	}
+
+	da_free(enc->header);
+	da_free(enc->packet);
+	bfree(enc);
+}
+
+static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const char *mime)
+{
+	const struct video_output_info *voi = video_output_get_info(obs_encoder_video(encoder));
+	const char *rate_control = obs_data_get_string(settings, "rate_control");
+	const char *profile = obs_data_get_string(settings, "profile");
+	const bool hevc = strcmp(mime, MIME_HEVC) == 0;
+	const int keyint = (int)obs_data_get_int(settings, "keyint_sec");
+
+	struct encoder_config config = {
+		.mime = mime,
+		.width = (int)obs_encoder_get_width(encoder),
+		.height = (int)obs_encoder_get_height(encoder),
+		.fps_num = voi->fps_num,
+		.fps_den = voi->fps_den * obs_encoder_get_frame_rate_divisor(encoder),
+		.bitrate = (int)obs_data_get_int(settings, "bitrate") * 1000,
+		.bitrate_mode = strcmp(rate_control, "VBR") == 0 ? BITRATE_VBR : BITRATE_CBR,
+		.keyint = keyint > 0 ? keyint : 2,
+		.color_standard = voi->colorspace == VIDEO_CS_601 ? 4 : 1,
+		.color_range = voi->range == VIDEO_RANGE_FULL ? 1 : 2,
+	};
+
+	if (hevc)
+		config.profile = PROFILE_HEVC_MAIN;
+	else if (strcmp(profile, "baseline") == 0)
+		config.profile = PROFILE_AVC_BASELINE;
+	else if (strcmp(profile, "main") == 0)
+		config.profile = PROFILE_AVC_MAIN;
+	else
+		config.profile = PROFILE_AVC_HIGH;
+
+	struct android_encoder *enc = bzalloc(sizeof(*enc));
+	enc->encoder = encoder;
+	enc->width = config.width;
+	enc->height = config.height;
+	enc->codec = open_codec(&config);
+
+	if (!enc->codec) {
+		blog(LOG_ERROR, "[android-capture] Failed to start the %s encoder at %dx%d", mime, config.width,
+		     config.height);
+		obs_encoder_set_last_error(encoder, obs_module_text("Encoder.StartFailed"));
+		encoder_destroy(enc);
+		return NULL;
+	}
+
+	enc->color_format = config.color_format;
+	read_layout(enc);
+
+	blog(LOG_INFO, "[android-capture] %s encoder started: %dx%d, %d kbps, %s, keyframe every %d s", mime,
+	     config.width, config.height, config.bitrate / 1000,
+	     config.bitrate_mode == BITRATE_VBR ? "VBR" : "CBR", config.keyint);
+	return enc;
+}
+
+static void *h264_create(obs_data_t *settings, obs_encoder_t *encoder)
+{
+	return encoder_create(settings, encoder, MIME_AVC);
+}
+
+static void *hevc_create(obs_data_t *settings, obs_encoder_t *encoder)
+{
+	return encoder_create(settings, encoder, MIME_HEVC);
+}
+
+static void copy_plane(uint8_t *dst, int dst_stride, const uint8_t *src, uint32_t src_stride, int width, int height)
+{
+	for (int y = 0; y < height; y++)
+		memcpy(dst + (size_t)y * dst_stride, src + (size_t)y * src_stride, width);
+}
+
+static bool queue_frame(struct android_encoder *enc, struct encoder_frame *frame, uint64_t time_us)
+{
+	ssize_t index = AMediaCodec_dequeueInputBuffer(enc->codec, INPUT_TIMEOUT_US);
+	if (index < 0)
+		return index == AMEDIACODEC_INFO_TRY_AGAIN_LATER;
+
+	size_t capacity = 0;
+	uint8_t *buffer = AMediaCodec_getInputBuffer(enc->codec, index, &capacity);
+	if (!buffer)
+		return false;
+
+	int stride = enc->stride;
+	int slice = enc->slice_height;
+	size_t needed = (size_t)stride * slice + (size_t)stride * (enc->height / 2);
+
+	if (needed > capacity) {
+		stride = enc->width;
+		slice = enc->height;
+		needed = (size_t)stride * slice + (size_t)stride * (enc->height / 2);
+	}
+
+	if (needed > capacity)
+		return false;
+
+	uint8_t *chroma = buffer + (size_t)stride * slice;
+
+	copy_plane(buffer, stride, frame->data[0], frame->linesize[0], enc->width, enc->height);
+
+	if (enc->color_format == COLOR_NV12) {
+		copy_plane(chroma, stride, frame->data[1], frame->linesize[1], enc->width, enc->height / 2);
+	} else {
+		copy_plane(chroma, stride / 2, frame->data[1], frame->linesize[1], enc->width / 2, enc->height / 2);
+		copy_plane(chroma + (size_t)(stride / 2) * (slice / 2), stride / 2, frame->data[2],
+			   frame->linesize[2], enc->width / 2, enc->height / 2);
+	}
+
+	return AMediaCodec_queueInputBuffer(enc->codec, index, 0, needed, time_us, 0) == AMEDIA_OK;
+}
+
+static void read_header(struct android_encoder *enc)
+{
+	static const char *const keys[] = {"csd-0", "csd-1"};
+
+	if (enc->header.num)
+		return;
+
+	AMediaFormat *format = AMediaCodec_getOutputFormat(enc->codec);
+	if (!format)
+		return;
+
+	for (size_t i = 0; i < 2; i++) {
+		void *data = NULL;
+		size_t size = 0;
+		if (AMediaFormat_getBuffer(format, keys[i], &data, &size) && data)
+			da_push_back_array(enc->header, data, size);
+	}
+
+	AMediaFormat_delete(format);
+}
+
+static bool read_packet(struct android_encoder *enc, struct encoder_packet *packet, bool *received)
+{
+	int64_t timeout = OUTPUT_TIMEOUT_US;
+
+	for (;;) {
+		AMediaCodecBufferInfo info;
+		ssize_t index = AMediaCodec_dequeueOutputBuffer(enc->codec, &info, timeout);
+
+		if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER)
+			return true;
+		if (index == INFO_FORMAT_CHANGED) {
+			read_header(enc);
+			continue;
+		}
+		if (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED)
+			continue;
+		if (index < 0)
+			return false;
+
+		size_t capacity = 0;
+		uint8_t *buffer = AMediaCodec_getOutputBuffer(enc->codec, index, &capacity);
+
+		if (!buffer || info.size <= 0) {
+			AMediaCodec_releaseOutputBuffer(enc->codec, index, false);
+			continue;
+		}
+
+		if (info.flags & FLAG_CODEC_CONFIG) {
+			da_resize(enc->header, 0);
+			da_push_back_array(enc->header, buffer + info.offset, info.size);
+			AMediaCodec_releaseOutputBuffer(enc->codec, index, false);
+			continue;
+		}
+
+		da_resize(enc->packet, 0);
+		da_push_back_array(enc->packet, buffer + info.offset, info.size);
+		AMediaCodec_releaseOutputBuffer(enc->codec, index, false);
+
+		const int64_t unit = (int64_t)packet->timebase_num * 1000000;
+
+		packet->data = enc->packet.array;
+		packet->size = enc->packet.num;
+		packet->type = OBS_ENCODER_VIDEO;
+		packet->pts = (info.presentationTimeUs * packet->timebase_den + unit / 2) / unit;
+		packet->dts = packet->pts;
+		packet->keyframe = (info.flags & FLAG_KEY_FRAME) != 0;
+		*received = true;
+		return true;
+	}
+}
+
+static bool encoder_encode(void *data, struct encoder_frame *frame, struct encoder_packet *packet, bool *received)
+{
+	struct android_encoder *enc = data;
+	*received = false;
+
+	if (frame) {
+		uint64_t time_us =
+			util_mul_div64(frame->pts, (uint64_t)packet->timebase_num * 1000000, packet->timebase_den);
+		if (!queue_frame(enc, frame, time_us))
+			return false;
+	}
+
+	return read_packet(enc, packet, received);
+}
+
+static bool encoder_update(void *data, obs_data_t *settings)
+{
+	struct android_encoder *enc = data;
+	AMediaFormat *format = AMediaFormat_new();
+
+	AMediaFormat_setInt32(format, "video-bitrate", (int32_t)obs_data_get_int(settings, "bitrate") * 1000);
+	media_status_t status = AMediaCodec_setParameters(enc->codec, format);
+	AMediaFormat_delete(format);
+
+	return status == AMEDIA_OK;
+}
+
+static bool encoder_extra_data(void *data, uint8_t **extra_data, size_t *size)
+{
+	struct android_encoder *enc = data;
+
+	if (!enc->header.num)
+		return false;
+
+	*extra_data = enc->header.array;
+	*size = enc->header.num;
+	return true;
+}
+
+static void encoder_video_info(void *data, struct video_scale_info *info)
+{
+	struct android_encoder *enc = data;
+	info->format = enc->color_format == COLOR_I420 ? VIDEO_FORMAT_I420 : VIDEO_FORMAT_NV12;
+}
+
+static void encoder_defaults(obs_data_t *settings)
+{
+	obs_data_set_default_string(settings, "rate_control", "CBR");
+	obs_data_set_default_int(settings, "bitrate", 6000);
+	obs_data_set_default_int(settings, "keyint_sec", 2);
+	obs_data_set_default_string(settings, "profile", "high");
+}
+
+static obs_properties_t *encoder_properties(bool hevc)
+{
+	obs_properties_t *properties = obs_properties_create();
+
+	obs_property_t *list = obs_properties_add_list(properties, "rate_control", obs_module_text("RateControl"),
+						       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(list, "CBR", "CBR");
+	obs_property_list_add_string(list, "VBR", "VBR");
+
+	obs_property_t *bitrate =
+		obs_properties_add_int(properties, "bitrate", obs_module_text("Bitrate"), 100, 100000, 50);
+	obs_property_int_set_suffix(bitrate, " Kbps");
+
+	obs_property_t *keyint = obs_properties_add_int(properties, "keyint_sec",
+							obs_module_text("KeyframeInterval"), 0, 20, 1);
+	obs_property_int_set_suffix(keyint, " s");
+
+	if (!hevc) {
+		list = obs_properties_add_list(properties, "profile", obs_module_text("Profile"), OBS_COMBO_TYPE_LIST,
+					       OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(list, "high", "high");
+		obs_property_list_add_string(list, "main", "main");
+		obs_property_list_add_string(list, "baseline", "baseline");
+	}
+
+	return properties;
+}
+
+static obs_properties_t *h264_properties(void *data)
+{
+	UNUSED_PARAMETER(data);
+	return encoder_properties(false);
+}
+
+static obs_properties_t *hevc_properties(void *data)
+{
+	UNUSED_PARAMETER(data);
+	return encoder_properties(true);
+}
+
+static struct obs_encoder_info h264_info = {
+	.id = "android_mediacodec_h264",
+	.type = OBS_ENCODER_VIDEO,
+	.codec = "h264",
+	.get_name = h264_name,
+	.create = h264_create,
+	.destroy = encoder_destroy,
+	.encode = encoder_encode,
+	.update = encoder_update,
+	.get_defaults = encoder_defaults,
+	.get_properties = h264_properties,
+	.get_extra_data = encoder_extra_data,
+	.get_video_info = encoder_video_info,
+	.caps = OBS_ENCODER_CAP_DYN_BITRATE,
+};
+
+static struct obs_encoder_info hevc_info = {
+	.id = "android_mediacodec_hevc",
+	.type = OBS_ENCODER_VIDEO,
+	.codec = "hevc",
+	.get_name = hevc_name,
+	.create = hevc_create,
+	.destroy = encoder_destroy,
+	.encode = encoder_encode,
+	.update = encoder_update,
+	.get_defaults = encoder_defaults,
+	.get_properties = hevc_properties,
+	.get_extra_data = encoder_extra_data,
+	.get_video_info = encoder_video_info,
+	.caps = OBS_ENCODER_CAP_DYN_BITRATE,
+};
+
+void android_encoders_register(void)
+{
+	if (probe(MIME_HEVC, PROFILE_HEVC_MAIN))
+		obs_register_encoder(&hevc_info);
+	else
+		blog(LOG_INFO, "[android-capture] No hardware HEVC encoder, H.265 is unavailable");
+
+	if (probe(MIME_AVC, PROFILE_AVC_HIGH))
+		obs_register_encoder(&h264_info);
+	else
+		blog(LOG_INFO, "[android-capture] No hardware H.264 encoder, using x264");
+}
