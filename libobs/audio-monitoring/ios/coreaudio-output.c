@@ -10,6 +10,10 @@
 
 #include "mac-helpers.h"
 
+#include <string.h>
+
+extern bool devices_match(const char *id1, const char *id2);
+
 struct audio_monitor {
 	obs_source_t *source;
 	AudioQueueRef queue;
