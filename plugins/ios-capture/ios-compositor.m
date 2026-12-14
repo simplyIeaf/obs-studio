@@ -243,11 +243,9 @@ static bool snapshot_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param
 	return true;
 }
 
-static void snapshot_pass(void *param, uint32_t cx, uint32_t cy)
+static void snapshot_pass(void *param)
 {
 	UNUSED_PARAMETER(param);
-	UNUSED_PARAMETER(cx);
-	UNUSED_PARAMETER(cy);
 
 	if (obs_get_external_video_mode())
 		return;
@@ -495,12 +493,12 @@ static bool draw_item(struct held_frame *held, struct compose_context *context, 
 	bool mirror_h = box->x.x < 0.0f;
 	bool mirror_v = (box->y.y < 0.0f) != (bool)frame->flip;
 	double left = mirror_h ? box->t.x + box->x.x : box->t.x;
-	double top = box->y.y < 0.0f ? box->t.y + box->y.y : box->t.y;
+	double top_edge = box->y.y < 0.0f ? box->t.y + box->y.y : box->t.y;
 
 	int64_t dw = llround(fabs(box->x.x) * sx) & ~1LL;
 	int64_t dh = llround(fabs(box->y.y) * sy) & ~1LL;
 	int64_t x0 = llround(left * sx);
-	int64_t y0 = llround(top * sy);
+	int64_t y0 = llround(top_edge * sy);
 	if (dw < 2 || dh < 2 || dw * dh > (int64_t)width * height * 2)
 		return false;
 	if (x0 >= (int64_t)width || y0 >= (int64_t)height || x0 + dw <= 0 || y0 + dh <= 0)
@@ -593,12 +591,12 @@ static bool draw_item(struct held_frame *held, struct compose_context *context, 
 				(vImagePixelCount)visible_w, (size_t)width * 4};
 
 	if (is_bgra && premultiplied) {
-		return vImageAlphaBlend_PremultipliedARGB8888(&top, &bottom, &bottom, kvImageNoFlags) ==
+		return vImagePremultipliedAlphaBlend_ARGB8888(&top, &bottom, &bottom, kvImageNoFlags) ==
 		       kvImageNoError;
 	}
 
 	if (is_bgra) {
-		return vImageAlphaBlend_NonpremultipliedARGB8888(&top, &bottom, &bottom, kvImageNoFlags) ==
+		return vImageAlphaBlend_ARGB8888(&top, &bottom, &bottom, kvImageNoFlags) ==
 		       kvImageNoError;
 	}
 
