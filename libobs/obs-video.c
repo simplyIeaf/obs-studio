@@ -918,20 +918,43 @@ static inline void output_frame(struct obs_core_video_mix *video)
 
 static pthread_mutex_t external_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool external_mode = false;
-static uint8_t *external_luma = NULL;
-static uint8_t *external_chroma = NULL;
-static size_t external_luma_size = 0;
-static size_t external_chroma_size = 0;
+static volatile bool external_target = false;
+static unsigned external_settle = 0;
+static struct video_frame external_frame;
+static enum video_format external_format = VIDEO_FORMAT_NONE;
 static uint32_t external_width = 0;
 static uint32_t external_height = 0;
 static bool external_valid = false;
+static os_event_t *external_tick_event = NULL;
+static unsigned external_ticks = 0;
+static unsigned external_written = 0;
+static unsigned external_no_frame = 0;
+static unsigned external_mismatch = 0;
+static unsigned external_no_slot = 0;
+
+static void external_reset_frame_locked(void)
+{
+	video_frame_free(&external_frame);
+	external_format = VIDEO_FORMAT_NONE;
+	external_width = 0;
+	external_height = 0;
+	external_valid = false;
+}
 
 void obs_set_external_video_mode(bool enable)
 {
 	pthread_mutex_lock(&external_mutex);
-	external_mode = enable;
-	if (!enable)
-		external_valid = false;
+
+	if (enable && !external_tick_event)
+		os_event_init(&external_tick_event, OS_EVENT_TYPE_AUTO);
+
+	external_target = enable;
+	if (!enable) {
+		external_mode = false;
+		external_settle = 0;
+		external_reset_frame_locked();
+	}
+
 	pthread_mutex_unlock(&external_mutex);
 }
 
@@ -940,18 +963,26 @@ bool obs_get_external_video_mode(void)
 	return external_mode;
 }
 
-bool obs_external_video_submit(const uint8_t *luma, uint32_t luma_linesize, const uint8_t *chroma,
-			       uint32_t chroma_linesize, uint32_t width, uint32_t height)
+bool obs_external_video_pending(void)
 {
-	if (!luma || !chroma || !width || !height || !obs || !obs->data.main_canvas || !obs->data.main_canvas->mix)
-		return false;
+	return external_target && !external_mode;
+}
 
-	const struct obs_video_info *ovi = &obs->data.main_canvas->mix->ovi;
-	if (ovi->output_format != VIDEO_FORMAT_NV12 || ovi->output_width != width || ovi->output_height != height)
+bool obs_external_video_wait(uint32_t timeout_ms)
+{
+	os_event_t *event = external_tick_event;
+	if (!event) {
+		os_sleep_ms(timeout_ms);
 		return false;
+	}
+	return os_event_timedwait(event, timeout_ms) == 0;
+}
 
-	size_t luma_size = (size_t)width * height;
-	size_t chroma_size = (size_t)width * (height / 2);
+bool obs_external_video_submit(enum video_format format, const uint8_t *const data[MAX_AV_PLANES],
+			       const uint32_t linesize[MAX_AV_PLANES], uint32_t width, uint32_t height)
+{
+	if (!data || !linesize || !data[0] || !width || !height || !obs)
+		return false;
 
 	pthread_mutex_lock(&external_mutex);
 
@@ -960,22 +991,22 @@ bool obs_external_video_submit(const uint8_t *luma, uint32_t luma_linesize, cons
 		return false;
 	}
 
-	if (luma_size > external_luma_size) {
-		external_luma = brealloc(external_luma, luma_size);
-		external_luma_size = luma_size;
-	}
-	if (chroma_size > external_chroma_size) {
-		external_chroma = brealloc(external_chroma, chroma_size);
-		external_chroma_size = chroma_size;
+	if (external_format != format || external_width != width || external_height != height) {
+		external_reset_frame_locked();
+		video_frame_init(&external_frame, format, width, height);
+		external_format = format;
+		external_width = width;
+		external_height = height;
 	}
 
-	for (uint32_t y = 0; y < height; y++)
-		memcpy(external_luma + (size_t)y * width, luma + (size_t)y * luma_linesize, width);
-	for (uint32_t y = 0; y < height / 2; y++)
-		memcpy(external_chroma + (size_t)y * width, chroma + (size_t)y * chroma_linesize, width);
+	struct video_frame source;
+	memset(&source, 0, sizeof(source));
+	for (size_t i = 0; i < MAX_AV_PLANES; i++) {
+		source.data[i] = (uint8_t *)data[i];
+		source.linesize[i] = linesize[i];
+	}
 
-	external_width = width;
-	external_height = height;
+	video_frame_copy(&external_frame, &source, format, height);
 	external_valid = true;
 
 	pthread_mutex_unlock(&external_mutex);
@@ -985,30 +1016,64 @@ bool obs_external_video_submit(const uint8_t *luma, uint32_t luma_linesize, cons
 static void output_external_frame(void)
 {
 	struct obs_core_video_mix *mix = obs->data.main_canvas ? obs->data.main_canvas->mix : NULL;
-	if (!mix || !mix->video)
-		return;
 
 	pthread_mutex_lock(&external_mutex);
 
-	if (external_valid) {
-		const struct video_output_info *info = video_output_get_info(mix->video);
-		struct video_frame out;
+	if (mix && mix->video) {
+		if (++external_ticks >= 120) {
+			blog(LOG_INFO, "[external-video] ticks=%u written=%u no_frame=%u size_mismatch=%u no_slot=%u",
+			     external_ticks, external_written, external_no_frame, external_mismatch,
+			     external_no_slot);
+			external_ticks = 0;
+			external_written = 0;
+			external_no_frame = 0;
+			external_mismatch = 0;
+			external_no_slot = 0;
+		}
 
-		if (info->format == VIDEO_FORMAT_NV12 && info->width == external_width &&
-		    info->height == external_height &&
-		    video_output_lock_frame(mix->video, &out, 1, obs->video.video_time)) {
-			for (uint32_t y = 0; y < external_height; y++)
-				memcpy(out.data[0] + (size_t)y * out.linesize[0], external_luma + (size_t)y * external_width,
-				       external_width);
-			for (uint32_t y = 0; y < external_height / 2; y++)
-				memcpy(out.data[1] + (size_t)y * out.linesize[1],
-				       external_chroma + (size_t)y * external_width, external_width);
+		if (!external_valid) {
+			external_no_frame++;
+		} else {
+			const struct video_output_info *info = video_output_get_info(mix->video);
+			struct video_frame out;
 
-			video_output_unlock_frame(mix->video);
+			if (info->format != external_format || info->width != external_width ||
+			    info->height != external_height) {
+				external_mismatch++;
+			} else if (!video_output_lock_frame(mix->video, &out, 1, obs->video.video_time)) {
+				external_no_slot++;
+			} else {
+				video_frame_copy(&out, &external_frame, external_format, external_height);
+				video_output_unlock_frame(mix->video);
+				external_written++;
+			}
 		}
 	}
 
 	pthread_mutex_unlock(&external_mutex);
+
+	if (external_tick_event)
+		os_event_signal(external_tick_event);
+}
+
+static inline bool external_should_activate(void)
+{
+	if (!external_target)
+		return false;
+
+	if (++external_settle < 3)
+		return false;
+
+	pthread_mutex_lock(&external_mutex);
+	bool activate = external_target && !external_mode;
+	if (activate) {
+		external_reset_frame_locked();
+		external_mode = true;
+	}
+	pthread_mutex_unlock(&external_mutex);
+
+	external_settle = 0;
+	return activate;
 }
 
 static inline void output_frames(void)
@@ -1226,6 +1291,11 @@ bool obs_graphics_thread_loop(struct obs_graphics_context *context)
 		profile_start(render_displays_name);
 		render_displays();
 		profile_end(render_displays_name);
+
+		if (external_target)
+			external_should_activate();
+		else
+			external_settle = 0;
 	}
 	source_profiler_render_end();
 

@@ -139,6 +139,10 @@ static NSArray<AVCaptureDevice *> *camera_devices(void)
 		}
 
 		AVCaptureSession *session = [[AVCaptureSession alloc] init];
+		if (@available(iOS 16.0, *)) {
+			if (session.isMultitaskingCameraAccessSupported)
+				session.multitaskingCameraAccessEnabled = YES;
+		}
 		[session beginConfiguration];
 
 		if ([session canSetSessionPreset:self.preset])

@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <obs-module.h>
 #include <util/platform.h>
+#include <util/threading.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <sys/stat.h>
@@ -91,6 +92,17 @@ static struct obs_source_info freetype2_source_info_v2 = {
 };
 
 static bool plugin_initialized = false;
+static volatile long live_faces = 0;
+
+static void release_face(struct ft2_source *srcdata)
+{
+	if (srcdata->font_face != NULL) {
+		if (ft2_lib != NULL)
+			FT_Done_Face(srcdata->font_face);
+		os_atomic_dec_long(&live_faces);
+		srcdata->font_face = NULL;
+	}
+}
 
 static void init_plugin(void)
 {
@@ -128,7 +140,10 @@ void obs_module_unload(void)
 {
 	if (plugin_initialized) {
 		free_os_font_list();
-		FT_Done_FreeType(ft2_lib);
+		if (os_atomic_load_long(&live_faces) <= 0) {
+			FT_Done_FreeType(ft2_lib);
+			ft2_lib = NULL;
+		}
 	}
 }
 
@@ -219,10 +234,7 @@ static void ft2_source_destroy(void *data)
 {
 	struct ft2_source *srcdata = data;
 
-	if (srcdata->font_face != NULL) {
-		FT_Done_Face(srcdata->font_face);
-		srcdata->font_face = NULL;
-	}
+	release_face(srcdata);
 
 	for (uint32_t i = 0; i < num_cache_slots; i++) {
 		if (srcdata->cacheglyphs[i] != NULL) {
@@ -323,12 +335,18 @@ static bool init_font(struct ft2_source *srcdata)
 	if (!path)
 		return false;
 
-	if (srcdata->font_face != NULL) {
-		FT_Done_Face(srcdata->font_face);
+	release_face(srcdata);
+
+	if (ft2_lib == NULL)
+		return false;
+
+	if (FT_New_Face(ft2_lib, path, index, &srcdata->font_face) != 0) {
 		srcdata->font_face = NULL;
+		return false;
 	}
 
-	return FT_New_Face(ft2_lib, path, index, &srcdata->font_face) == 0;
+	os_atomic_inc_long(&live_faces);
+	return true;
 }
 
 static void ft2_source_update(void *data, obs_data_t *settings)

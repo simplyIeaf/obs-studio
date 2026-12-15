@@ -937,8 +937,10 @@ EXPORT uint64_t obs_get_video_frame_time(void);
 
 EXPORT void obs_set_external_video_mode(bool enable);
 EXPORT bool obs_get_external_video_mode(void);
-EXPORT bool obs_external_video_submit(const uint8_t *luma, uint32_t luma_linesize, const uint8_t *chroma,
-				      uint32_t chroma_linesize, uint32_t width, uint32_t height);
+EXPORT bool obs_external_video_pending(void);
+EXPORT bool obs_external_video_wait(uint32_t timeout_ms);
+EXPORT bool obs_external_video_submit(enum video_format format, const uint8_t *const data[MAX_AV_PLANES],
+				      const uint32_t linesize[MAX_AV_PLANES], uint32_t width, uint32_t height);
 
 EXPORT double obs_get_active_fps(void);
 EXPORT uint64_t obs_get_average_frame_time_ns(void);

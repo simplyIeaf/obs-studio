@@ -1163,6 +1163,7 @@ static bool vt_encode(void *data, struct encoder_frame *frame, struct encoder_pa
 
 	code = VTCompressionSessionEncodeFrame(enc->session, pixbuf, pts, dur, NULL, pixbuf, NULL);
 	if (code != noErr) {
+		blog(LOG_WARNING, "[videotoolbox] encode failed with status %d", (int)code);
 		goto fail;
 	}
 
