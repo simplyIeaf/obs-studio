@@ -2,57 +2,69 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
-#import <ImageIO/ImageIO.h>
 #import <ReplayKit/ReplayKit.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "../ios-broadcast-protocol.h"
 
+#define MAX_PENDING_AUDIO 48
+
 @interface SampleHandler : RPBroadcastSampleHandler
 @end
 
 @implementation SampleHandler {
+	dispatch_queue_t _queue;
 	int _fd;
 	CFAbsoluteTime _lastAttempt;
-	uint8_t *_scratch;
-	size_t _scratchSize;
-	uint8_t *_scratch2;
-	size_t _scratch2Size;
+	_Atomic int _connected;
+	_Atomic int _busy;
+	_Atomic int _pendingAudio;
+	uint8_t *_frame;
+	size_t _frameCapacity;
+	size_t _framePayload;
+	struct obs_broadcast_header _frameHeader;
 }
 
 - (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo
 {
 	_fd = -1;
 	_lastAttempt = 0;
+	atomic_store(&_connected, 0);
+	atomic_store(&_busy, 0);
+	atomic_store(&_pendingAudio, 0);
+	_queue = dispatch_queue_create("com.obsproject.studio.broadcast.send",
+				       dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+									       QOS_CLASS_USER_INITIATED, 0));
 }
 
 - (void)broadcastFinished
 {
-	if (_fd >= 0) {
-		close(_fd);
-		_fd = -1;
+	if (_queue) {
+		dispatch_sync(_queue, ^{
+			if (self->_fd >= 0) {
+				close(self->_fd);
+				self->_fd = -1;
+			}
+			atomic_store(&self->_connected, 0);
+		});
 	}
-	free(_scratch);
-	free(_scratch2);
-	_scratch = NULL;
-	_scratch2 = NULL;
+
+	free(_frame);
+	_frame = NULL;
+	_frameCapacity = 0;
 }
 
-- (BOOL)ensureConnection
+- (BOOL)openConnection
 {
 	if (_fd >= 0)
 		return YES;
-
-	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-	if (now - _lastAttempt < 1.0)
-		return NO;
-	_lastAttempt = now;
 
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
@@ -73,11 +85,24 @@
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 
+	int buffer = 2 * 1024 * 1024;
+	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
+
 	struct timeval timeout = {.tv_sec = 1, .tv_usec = 0};
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
 	_fd = fd;
+	atomic_store(&_connected, 1);
 	return YES;
+}
+
+- (void)dropConnection
+{
+	if (_fd >= 0) {
+		close(_fd);
+		_fd = -1;
+	}
+	atomic_store(&_connected, 0);
 }
 
 - (BOOL)sendAll:(const void *)data length:(size_t)length
@@ -87,8 +112,7 @@
 	while (length > 0) {
 		ssize_t sent = send(_fd, cursor, length, 0);
 		if (sent <= 0) {
-			close(_fd);
-			_fd = -1;
+			[self dropConnection];
 			return NO;
 		}
 		cursor += sent;
@@ -98,39 +122,50 @@
 	return YES;
 }
 
-- (uint8_t *)scratch:(size_t)size
+- (BOOL)readyForFrame
 {
-	if (size > _scratchSize) {
-		free(_scratch);
-		_scratch = malloc(size);
-		_scratchSize = _scratch ? size : 0;
-	}
-	return _scratch;
+	if (atomic_load(&_busy))
+		return NO;
+
+	if (atomic_load(&_connected))
+		return YES;
+
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - _lastAttempt < 1.0)
+		return NO;
+	_lastAttempt = now;
+
+	atomic_store(&_busy, 1);
+	dispatch_async(_queue, ^{
+		[self openConnection];
+		atomic_store(&self->_busy, 0);
+	});
+	return NO;
 }
 
-- (uint8_t *)scratch2:(size_t)size
+- (uint8_t *)frameBuffer:(size_t)size
 {
-	if (size > _scratch2Size) {
-		free(_scratch2);
-		_scratch2 = malloc(size);
-		_scratch2Size = _scratch2 ? size : 0;
+	if (size > _frameCapacity) {
+		free(_frame);
+		_frame = malloc(size);
+		_frameCapacity = _frame ? size : 0;
 	}
-	return _scratch2;
+	return _frame;
 }
 
 - (void)processSampleBuffer:(CMSampleBufferRef)sampleBuffer withType:(RPSampleBufferType)sampleBufferType
 {
-	if (![self ensureConnection])
-		return;
-
 	if (sampleBufferType == RPSampleBufferTypeVideo)
-		[self sendVideo:sampleBuffer];
+		[self handleVideo:sampleBuffer];
 	else if (sampleBufferType == RPSampleBufferTypeAudioApp)
-		[self sendAudio:sampleBuffer];
+		[self handleAudio:sampleBuffer];
 }
 
-- (void)sendVideo:(CMSampleBufferRef)sampleBuffer
+- (void)handleVideo:(CMSampleBufferRef)sampleBuffer
 {
+	if (![self readyForFrame])
+		return;
+
 	CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sampleBuffer);
 	if (!pixels)
 		return;
@@ -163,9 +198,6 @@
 	size_t stride0 = planar ? CVPixelBufferGetBytesPerRowOfPlane(pixels, 0) : CVPixelBufferGetBytesPerRow(pixels);
 	size_t stride1 = planar ? CVPixelBufferGetBytesPerRowOfPlane(pixels, 1) : 0;
 
-	vImage_Buffer src0 = {(void *)plane0, height, width, stride0};
-	vImage_Buffer src1 = {(void *)plane1, height / 2, width / 2, stride1};
-
 	int rotation = -1;
 	if (orientation == 3)
 		rotation = kRotate180DegreesClockwise;
@@ -174,72 +206,86 @@
 	else if (orientation == 8)
 		rotation = kRotate90DegreesCounterClockwise;
 
-	uint32_t outWidth = width;
-	uint32_t outHeight = height;
-	const uint8_t *out0 = plane0;
-	const uint8_t *out1 = plane1;
-	size_t outStride0 = stride0;
-	size_t outStride1 = stride1;
+	BOOL swap = rotation >= 0 && rotation != kRotate180DegreesClockwise;
+	uint32_t outWidth = swap ? height : width;
+	uint32_t outHeight = swap ? width : height;
+	size_t outStride0 = planar ? outWidth : (size_t)outWidth * 4;
+	size_t outStride1 = planar ? outWidth : 0;
+	size_t size0 = outStride0 * outHeight;
+	size_t size1 = planar ? outStride1 * (outHeight / 2) : 0;
+
+	uint8_t *destination = plane0 ? [self frameBuffer:size0 + size1] : NULL;
+	if (!destination || (planar && !plane1)) {
+		CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+		return;
+	}
+
+	vImage_Buffer src0 = {(void *)plane0, height, width, stride0};
+	vImage_Buffer src1 = {(void *)plane1, height / 2, width / 2, stride1};
 
 	if (rotation >= 0) {
-		BOOL swap = rotation != kRotate180DegreesClockwise;
-		outWidth = swap ? height : width;
-		outHeight = swap ? width : height;
-
 		if (planar) {
-			outStride0 = outWidth;
-			outStride1 = outWidth;
-			uint8_t *dst0 = [self scratch:outStride0 * outHeight];
-			uint8_t *dst1 = [self scratch2:outStride1 * (outHeight / 2)];
-			if (!dst0 || !dst1) {
-				CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
-				return;
-			}
-
-			vImage_Buffer d0 = {dst0, outHeight, outWidth, outStride0};
-			vImage_Buffer d1 = {dst1, outHeight / 2, outWidth / 2, outStride1};
-			uint8_t bg = 0;
-			vImageRotate90_Planar8(&src0, &d0, (uint8_t)rotation, bg, kvImageNoFlags);
+			vImage_Buffer d0 = {destination, outHeight, outWidth, outStride0};
+			vImage_Buffer d1 = {destination + size0, outHeight / 2, outWidth / 2, outStride1};
+			vImageRotate90_Planar8(&src0, &d0, (uint8_t)rotation, 0, kvImageNoFlags);
 			vImageRotate90_Planar16U(&src1, &d1, (uint8_t)rotation, 0, kvImageNoFlags);
-			out0 = dst0;
-			out1 = dst1;
 		} else {
-			outStride0 = (size_t)outWidth * 4;
-			uint8_t *dst0 = [self scratch:outStride0 * outHeight];
-			if (!dst0) {
-				CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
-				return;
-			}
-
-			vImage_Buffer d0 = {dst0, outHeight, outWidth, outStride0};
-			Pixel_8888 bg = {0, 0, 0, 0};
-			vImageRotate90_ARGB8888(&src0, &d0, (uint8_t)rotation, bg, kvImageNoFlags);
-			out0 = dst0;
+			vImage_Buffer d0 = {destination, outHeight, outWidth, outStride0};
+			Pixel_8888 background = {0, 0, 0, 0};
+			vImageRotate90_ARGB8888(&src0, &d0, (uint8_t)rotation, background, kvImageNoFlags);
+		}
+	} else {
+		for (uint32_t y = 0; y < height; y++)
+			memcpy(destination + (size_t)y * outStride0, plane0 + (size_t)y * stride0, outStride0);
+		if (planar) {
+			for (uint32_t y = 0; y < height / 2; y++)
+				memcpy(destination + size0 + (size_t)y * outStride1, plane1 + (size_t)y * stride1,
+				       outStride1);
 		}
 	}
 
-	struct obs_broadcast_header header;
-	memset(&header, 0, sizeof(header));
-	header.magic = OBS_BROADCAST_MAGIC;
-	header.type = OBS_BROADCAST_VIDEO;
-	header.format = format;
-	header.width = outWidth;
-	header.height = outHeight;
-	header.stride0 = (uint32_t)outStride0;
-	header.stride1 = (uint32_t)outStride1;
-
-	size_t size0 = outStride0 * outHeight;
-	size_t size1 = planar ? outStride1 * (outHeight / 2) : 0;
-	header.payload = (uint32_t)(size0 + size1);
-
-	if ([self sendAll:&header length:sizeof(header)] && [self sendAll:out0 length:size0] && size1)
-		[self sendAll:out1 length:size1];
-
 	CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+
+	memset(&_frameHeader, 0, sizeof(_frameHeader));
+	_frameHeader.magic = OBS_BROADCAST_MAGIC;
+	_frameHeader.type = OBS_BROADCAST_VIDEO;
+	_frameHeader.format = format;
+	_frameHeader.width = outWidth;
+	_frameHeader.height = outHeight;
+	_frameHeader.stride0 = (uint32_t)outStride0;
+	_frameHeader.stride1 = (uint32_t)outStride1;
+	_frameHeader.payload = (uint32_t)(size0 + size1);
+	_framePayload = size0 + size1;
+
+	atomic_store(&_busy, 1);
+	dispatch_async(_queue, ^{
+		[self transmitFrame];
+		atomic_store(&self->_busy, 0);
+	});
 }
 
-- (void)sendAudio:(CMSampleBufferRef)sampleBuffer
+- (void)transmitFrame
 {
+	if (_fd < 0 && ![self openConnection])
+		return;
+
+	if ([self sendAll:&_frameHeader length:sizeof(_frameHeader)])
+		[self sendAll:_frame length:_framePayload];
+}
+
+- (void)transmitPacket:(NSData *)packet
+{
+	if (_fd < 0 && ![self openConnection])
+		return;
+
+	[self sendAll:packet.bytes length:packet.length];
+}
+
+- (void)handleAudio:(CMSampleBufferRef)sampleBuffer
+{
+	if (!atomic_load(&_connected) || atomic_load(&_pendingAudio) >= MAX_PENDING_AUDIO)
+		return;
+
 	CMFormatDescriptionRef description = CMSampleBufferGetFormatDescription(sampleBuffer);
 	const AudioStreamBasicDescription *asbd =
 		description ? CMAudioFormatDescriptionGetStreamBasicDescription(description) : NULL;
@@ -272,22 +318,19 @@
 		return;
 	}
 
-	const uint8_t *payload = (const uint8_t *)data;
-	BOOL bigEndian = (asbd->mFormatFlags & kAudioFormatFlagIsBigEndian) != 0;
+	NSMutableData *packet = [NSMutableData dataWithLength:sizeof(struct obs_broadcast_header) + length];
+	uint8_t *bytes = packet.mutableBytes;
+	uint8_t *payload = bytes + sizeof(struct obs_broadcast_header);
 
+	BOOL bigEndian = (asbd->mFormatFlags & kAudioFormatFlagIsBigEndian) != 0;
 	if (bigEndian) {
-		uint8_t *swapped = [self scratch:length];
-		if (!swapped) {
-			if (contiguous)
-				CFRelease(contiguous);
-			return;
-		}
 		size_t width = bits / 8;
 		for (size_t i = 0; i + width <= length; i += width) {
 			for (size_t b = 0; b < width; b++)
-				swapped[i + b] = payload[i + width - 1 - b];
+				payload[i + b] = ((const uint8_t *)data)[i + width - 1 - b];
 		}
-		payload = swapped;
+	} else {
+		memcpy(payload, data, length);
 	}
 
 	struct obs_broadcast_header header;
@@ -298,18 +341,21 @@
 	header.channels = channels;
 	header.bits = bits;
 	header.frames = (uint32_t)(length / (bits / 8) / channels);
-	header.flags = 0;
 	if (asbd->mFormatFlags & kAudioFormatFlagIsFloat)
 		header.flags |= OBS_BROADCAST_AUDIO_FLOAT;
 	if (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved)
 		header.flags |= OBS_BROADCAST_AUDIO_PLANAR;
 	header.payload = (uint32_t)length;
-
-	if ([self sendAll:&header length:sizeof(header)])
-		[self sendAll:payload length:length];
+	memcpy(bytes, &header, sizeof(header));
 
 	if (contiguous)
 		CFRelease(contiguous);
+
+	atomic_fetch_add(&_pendingAudio, 1);
+	dispatch_async(_queue, ^{
+		[self transmitPacket:packet];
+		atomic_fetch_sub(&self->_pendingAudio, 1);
+	});
 }
 
 @end

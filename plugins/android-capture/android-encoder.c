@@ -24,7 +24,8 @@
 #define INFO_FORMAT_CHANGED -2
 
 #define INPUT_TIMEOUT_US 50000
-#define OUTPUT_TIMEOUT_US 10000
+#define OUTPUT_TIMEOUT_MIN_US 4000
+#define OUTPUT_TIMEOUT_MAX_US 16000
 
 #define MIME_AVC "video/avc"
 #define MIME_HEVC "video/hevc"
@@ -39,6 +40,7 @@ struct android_encoder {
 	int height;
 	int stride;
 	int slice_height;
+	int64_t output_timeout_us;
 };
 
 struct encoder_config {
@@ -69,7 +71,39 @@ static bool codec_is_hardware(AMediaCodec *codec)
 	return hardware;
 }
 
-static AMediaCodec *start_codec(const struct encoder_config *config, bool full)
+static int rounded_fps(const struct encoder_config *config)
+{
+	int fps = (int)((config->fps_num + config->fps_den / 2) / config->fps_den);
+	return fps > 0 ? fps : 30;
+}
+
+static int select_level(const struct encoder_config *config)
+{
+	const bool hevc = strcmp(config->mime, MIME_HEVC) == 0;
+	const int fps = rounded_fps(config);
+
+	if (hevc) {
+		const int64_t rate = (int64_t)config->width * config->height * fps;
+		if (rate <= 133693440)
+			return 0x1000;
+		if (rate <= 267386880)
+			return 0x4000;
+		if (rate <= 534773760)
+			return 0x10000;
+		return 0x40000;
+	}
+
+	const int64_t rate = (int64_t)((config->width + 15) / 16) * ((config->height + 15) / 16) * fps;
+	if (rate <= 245760)
+		return 0x1000;
+	if (rate <= 522240)
+		return 0x2000;
+	if (rate <= 983040)
+		return 0x8000;
+	return 0x10000;
+}
+
+static AMediaCodec *start_codec(const struct encoder_config *config, int tier)
 {
 	AMediaCodec *codec = AMediaCodec_createEncoderByType(config->mime);
 	if (!codec)
@@ -86,21 +120,24 @@ static AMediaCodec *start_codec(const struct encoder_config *config, bool full)
 	AMediaFormat_setInt32(format, "height", config->height);
 	AMediaFormat_setInt32(format, "color-format", config->color_format);
 	AMediaFormat_setInt32(format, "bitrate", config->bitrate);
-	AMediaFormat_setInt32(format, "frame-rate", (int32_t)((config->fps_num + config->fps_den / 2) / config->fps_den));
+	AMediaFormat_setInt32(format, "frame-rate", rounded_fps(config));
 	AMediaFormat_setInt32(format, "i-frame-interval", config->keyint);
 	AMediaFormat_setInt32(format, "max-bframes", 0);
 	AMediaFormat_setInt32(format, "color-standard", config->color_standard);
 	AMediaFormat_setInt32(format, "color-range", config->color_range);
 	AMediaFormat_setInt32(format, "color-transfer", 3);
 	AMediaFormat_setInt32(format, "priority", 0);
-	AMediaFormat_setInt32(format, "operating-rate",
-			      (int32_t)((config->fps_num + config->fps_den / 2) / config->fps_den));
+	AMediaFormat_setInt32(format, "operating-rate", rounded_fps(config));
 	AMediaFormat_setInt32(format, "low-latency", 1);
+	AMediaFormat_setInt32(format, "latency", 1);
 
-	if (full) {
+	if (tier <= 1) {
 		AMediaFormat_setInt32(format, "bitrate-mode", config->bitrate_mode);
 		AMediaFormat_setInt32(format, "profile", config->profile);
 	}
+
+	if (tier == 0)
+		AMediaFormat_setInt32(format, "level", select_level(config));
 
 	media_status_t status =
 		AMediaCodec_configure(codec, format, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
@@ -124,11 +161,11 @@ static AMediaCodec *open_codec(struct encoder_config *config)
 	for (size_t i = 0; i < 2; i++) {
 		config->color_format = formats[i];
 
-		AMediaCodec *codec = start_codec(config, true);
-		if (!codec)
-			codec = start_codec(config, false);
-		if (codec)
-			return codec;
+		for (int tier = 0; tier < 3; tier++) {
+			AMediaCodec *codec = start_codec(config, tier);
+			if (codec)
+				return codec;
+		}
 	}
 
 	return NULL;
@@ -256,6 +293,13 @@ static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const 
 	enc->color_format = config.color_format;
 	read_layout(enc);
 
+	const int64_t frame_us = (int64_t)config.fps_den * 1000000 / (config.fps_num ? config.fps_num : 30);
+	enc->output_timeout_us = frame_us / 2;
+	if (enc->output_timeout_us < OUTPUT_TIMEOUT_MIN_US)
+		enc->output_timeout_us = OUTPUT_TIMEOUT_MIN_US;
+	if (enc->output_timeout_us > OUTPUT_TIMEOUT_MAX_US)
+		enc->output_timeout_us = OUTPUT_TIMEOUT_MAX_US;
+
 	blog(LOG_INFO, "[android-capture] %s encoder started: %dx%d, %d kbps, %s, keyframe every %d s", mime,
 	     config.width, config.height, config.bitrate / 1000,
 	     config.bitrate_mode == BITRATE_VBR ? "VBR" : "CBR", config.keyint);
@@ -340,7 +384,7 @@ static void read_header(struct android_encoder *enc)
 
 static bool read_packet(struct android_encoder *enc, struct encoder_packet *packet, bool *received)
 {
-	int64_t timeout = OUTPUT_TIMEOUT_US;
+	int64_t timeout = enc->output_timeout_us;
 
 	for (;;) {
 		AMediaCodecBufferInfo info;

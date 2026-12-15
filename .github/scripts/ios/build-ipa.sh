@@ -60,7 +60,7 @@ mkdir -p "$APP/Frameworks"
 find "$STAGE/Frameworks" -maxdepth 1 -name '*.dylib' \( -type f -o -type l \) -exec cp -L {} "$APP/Frameworks/" \;
 find "$DEPS/lib" -maxdepth 1 -name '*.dylib' \( -type f -o -type l \) -exec cp -L {} "$APP/Frameworks/" \;
 
-cp "$ROOT"/frontend/cmake/ios-icons/AppIcon60x60*.png "$ROOT"/frontend/cmake/ios-icons/AppIcon76x76*.png "$ROOT"/frontend/cmake/ios-icons/AppIcon83.5x83.5*.png "$APP/"
+cp "$ROOT"/frontend/cmake/ios-icons/SplashLogo.png "$ROOT"/frontend/cmake/ios-icons/AppIcon60x60*.png "$ROOT"/frontend/cmake/ios-icons/AppIcon76x76*.png "$ROOT"/frontend/cmake/ios-icons/AppIcon83.5x83.5*.png "$APP/"
 
 rm -rf "$APP/obs"
 cp -R "$STAGE/obs" "$APP/obs"

@@ -317,7 +317,7 @@ void IOSShowSplash()
         UIViewController *controller = [[UIViewController alloc] init];
         controller.view.backgroundColor = background;
 
-        UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"AppIcon60x60"]];
+        UIImageView *logo = [[UIImageView alloc] initWithImage:[UIImage imageNamed:@"SplashLogo"]];
         logo.translatesAutoresizingMaskIntoConstraints = NO;
         logo.contentMode = UIViewContentModeScaleAspectFit;
 

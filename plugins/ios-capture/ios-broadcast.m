@@ -30,8 +30,7 @@ static bool server_running;
 static volatile int connected_clients;
 static int listen_fd = -1;
 
-static uint8_t *payload_buffer;
-static size_t payload_capacity;
+static volatile int active_client = -1;
 
 bool ios_broadcast_connected(void)
 {
@@ -132,9 +131,17 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 	pthread_mutex_unlock(&entries_mutex);
 }
 
-static void serve_client(int fd)
+static void *client_main(void *argument)
 {
+	int fd = (int)(intptr_t)argument;
 	struct obs_broadcast_header header;
+	uint8_t *payload_buffer = NULL;
+	size_t payload_capacity = 0;
+
+	os_set_thread_name("ios-broadcast-client");
+
+	struct timeval timeout = {.tv_sec = 15, .tv_usec = 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
 
 	__sync_fetch_and_add(&connected_clients, 1);
 
@@ -143,7 +150,10 @@ static void serve_client(int fd)
 			break;
 
 		if (header.payload > payload_capacity) {
-			payload_buffer = brealloc(payload_buffer, header.payload);
+			uint8_t *grown = brealloc(payload_buffer, header.payload);
+			if (!grown)
+				break;
+			payload_buffer = grown;
 			payload_capacity = header.payload;
 		}
 
@@ -157,7 +167,10 @@ static void serve_client(int fd)
 	}
 
 	__sync_fetch_and_sub(&connected_clients, 1);
+	__sync_bool_compare_and_swap(&active_client, fd, -1);
 	close(fd);
+	bfree(payload_buffer);
+	return NULL;
 }
 
 static void *server_main(void *unused)
@@ -181,7 +194,7 @@ static void *server_main(void *unused)
 		addr.sin_port = htons(OBS_BROADCAST_PORT);
 		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-		if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 1) != 0) {
+		if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 4) != 0) {
 			blog(LOG_WARNING, "[ios-capture] cannot listen for the screen broadcast extension");
 			close(fd);
 			os_sleep_ms(2000);
@@ -196,7 +209,23 @@ static void *server_main(void *unused)
 				break;
 
 			setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-			serve_client(client);
+			setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+
+			int previous = active_client;
+			if (previous >= 0)
+				shutdown(previous, SHUT_RDWR);
+			active_client = client;
+
+			pthread_attr_t attributes;
+			pthread_attr_init(&attributes);
+			pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+
+			pthread_t thread;
+			if (pthread_create(&thread, &attributes, client_main, (void *)(intptr_t)client) != 0) {
+				__sync_bool_compare_and_swap(&active_client, client, -1);
+				close(client);
+			}
+			pthread_attr_destroy(&attributes);
 		}
 
 		close(fd);
