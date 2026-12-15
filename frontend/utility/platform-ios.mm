@@ -5,6 +5,7 @@
 #include <util/bmem.h>
 
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
 #include <QLocale>
@@ -281,19 +282,31 @@ string PickIOSMedia(bool images, bool videos)
 
 static UIWindow *splashWindow = nil;
 
+static UIWindowScene *firstWindowScene()
+{
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]])
+            return (UIWindowScene *)scene;
+    }
+    return nil;
+}
+
 void IOSShowSplash()
 {
     @autoreleasepool {
-        if (splashWindow)
-            return;
-
-        UIWindowScene *windowScene = nil;
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if ([scene isKindOfClass:[UIWindowScene class]]) {
-                windowScene = (UIWindowScene *)scene;
-                break;
+        if (splashWindow) {
+            if (!splashWindow.windowScene) {
+                UIWindowScene *late = firstWindowScene();
+                if (late)
+                    splashWindow.windowScene = late;
             }
+            splashWindow.hidden = NO;
+            [splashWindow layoutIfNeeded];
+            [CATransaction flush];
+            return;
         }
+
+        UIWindowScene *windowScene = firstWindowScene();
 
         UIWindow *window = windowScene ? [[UIWindow alloc] initWithWindowScene:windowScene]
                                        : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -338,6 +351,8 @@ void IOSShowSplash()
         window.rootViewController = controller;
         window.hidden = NO;
         splashWindow = window;
+        [window layoutIfNeeded];
+        [CATransaction flush];
     }
 }
 

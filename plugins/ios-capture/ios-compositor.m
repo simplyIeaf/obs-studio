@@ -50,7 +50,7 @@ struct snapshot {
 	uint32_t stride[3];
 };
 
-struct entry {
+struct cache_entry {
 	obs_weak_source_t *weak;
 	struct snapshot *snapshot;
 	gs_texrender_t *render;
@@ -98,7 +98,7 @@ struct scaler_cache {
 };
 
 static pthread_mutex_t cache_mutex = PTHREAD_MUTEX_INITIALIZER;
-static struct entry entries[MAX_ENTRIES];
+static struct cache_entry entries[MAX_ENTRIES];
 static size_t entry_count;
 static volatile long serial_counter;
 static uint64_t last_scan_ns;
@@ -389,7 +389,7 @@ static struct snapshot *snapshot_from_frame(const struct obs_source_frame *frame
 	return snapshot_from_generic(frame);
 }
 
-static struct entry *entry_find_locked(obs_source_t *source)
+static struct cache_entry *entry_find_locked(obs_source_t *source)
 {
 	for (size_t i = 0; i < entry_count; i++) {
 		if (entries[i].weak && obs_weak_source_references_source(entries[i].weak, source))
@@ -398,9 +398,9 @@ static struct entry *entry_find_locked(obs_source_t *source)
 	return NULL;
 }
 
-static struct entry *entry_obtain_locked(obs_source_t *source)
+static struct cache_entry *entry_obtain_locked(obs_source_t *source)
 {
-	struct entry *entry = entry_find_locked(source);
+	struct cache_entry *entry = entry_find_locked(source);
 	if (entry)
 		return entry;
 
@@ -422,7 +422,7 @@ static struct snapshot *cache_get(obs_source_t *source)
 	struct snapshot *snapshot = NULL;
 
 	pthread_mutex_lock(&cache_mutex);
-	struct entry *entry = entry_find_locked(source);
+	struct cache_entry *entry = entry_find_locked(source);
 	if (entry && entry->snapshot) {
 		snapshot = entry->snapshot;
 		os_atomic_inc_long(&snapshot->refs);
@@ -438,7 +438,7 @@ static void cache_put(obs_source_t *source, struct snapshot *snapshot)
 	bool stored = false;
 
 	pthread_mutex_lock(&cache_mutex);
-	struct entry *entry = entry_obtain_locked(source);
+	struct cache_entry *entry = entry_obtain_locked(source);
 	if (entry) {
 		old = entry->snapshot;
 		entry->snapshot = snapshot;
@@ -451,7 +451,7 @@ static void cache_put(obs_source_t *source, struct snapshot *snapshot)
 	snapshot_release(old);
 }
 
-static void entry_destroy_resources(struct entry *entry)
+static void entry_destroy_resources(struct cache_entry *entry)
 {
 	if (entry->render)
 		gs_texrender_destroy(entry->render);
@@ -461,7 +461,7 @@ static void entry_destroy_resources(struct entry *entry)
 	entry->stage = NULL;
 }
 
-static void capture_source(struct entry *entry, obs_source_t *source, uint32_t width, uint32_t height)
+static void capture_source(struct cache_entry *entry, obs_source_t *source, uint32_t width, uint32_t height)
 {
 	if (!entry->render)
 		entry->render = gs_texrender_create(GS_BGRA, GS_ZS_NONE);
@@ -547,7 +547,7 @@ static bool scan_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 		return true;
 
 	pthread_mutex_lock(&cache_mutex);
-	struct entry *entry = entry_obtain_locked(source);
+	struct cache_entry *entry = entry_obtain_locked(source);
 	bool has_snapshot = entry && entry->snapshot;
 	pthread_mutex_unlock(&cache_mutex);
 
@@ -568,7 +568,7 @@ static void entries_prune(void)
 			continue;
 		}
 
-		struct entry removed = entries[i];
+		struct cache_entry removed = entries[i];
 
 		pthread_mutex_lock(&cache_mutex);
 		entries[i] = entries[entry_count - 1];

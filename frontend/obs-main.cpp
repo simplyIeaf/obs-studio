@@ -699,11 +699,15 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 #ifdef OBS_IOS
 		QTimer::singleShot(0, &program, [&program, &prof]() {
-			if (!program.OBSInit()) {
-				program.exit(0);
-				return;
-			}
-			prof.Stop();
+			IOSShowSplash();
+			QTimer::singleShot(400, &program, [&program, &prof]() {
+				IOSShowSplash();
+				if (!program.OBSInit()) {
+					program.exit(0);
+					return;
+				}
+				prof.Stop();
+			});
 		});
 #else
 		if (!program.OBSInit()) {
