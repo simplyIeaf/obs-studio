@@ -1119,13 +1119,19 @@ static void set_pixel_buffer_attachments(struct vt_encoder *enc, CVPixelBufferRe
 bool get_cached_pixel_buffer(struct vt_encoder *enc, CVPixelBufferRef *buf)
 {
 	OSStatus code;
+	CVPixelBufferRef pixbuf = NULL;
 	CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(enc->session);
-	if (!pool)
-		return kCVReturnError;
 
-	CVPixelBufferRef pixbuf;
-	code = CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixbuf);
-	if (code != noErr) {
+	if (pool) {
+		code = CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixbuf);
+	} else {
+		CFDictionaryRef pixbuf_spec = create_pixbuf_spec(enc);
+		code = CVPixelBufferCreate(kCFAllocatorDefault, enc->width, enc->height, enc->vt_pix_fmt, pixbuf_spec,
+					   &pixbuf);
+		CFRelease(pixbuf_spec);
+	}
+
+	if (code != noErr || !pixbuf) {
 		goto fail;
 	}
 
@@ -1135,6 +1141,7 @@ bool get_cached_pixel_buffer(struct vt_encoder *enc, CVPixelBufferRef *buf)
 	return true;
 
 fail:
+	blog(LOG_WARNING, "[videotoolbox] unable to allocate pixel buffer, status %d", (int)code);
 	return false;
 }
 
