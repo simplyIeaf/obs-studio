@@ -383,8 +383,11 @@ static OSStatus session_set_colorspace(VTCompressionSessionRef session, enum vid
 		values[4] = contentLightLevel;
 	}
 
-	CFDictionaryRef session_properties = CFDictionaryCreate(
-		kCFAllocatorDefault, keys, values, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFIndex property_count = (keys[3] != NULL && keys[4] != NULL) ? 5 : 3;
+
+	CFDictionaryRef session_properties =
+		CFDictionaryCreate(kCFAllocatorDefault, keys, values, property_count, &kCFTypeDictionaryKeyCallBacks,
+				   &kCFTypeDictionaryValueCallBacks);
 
 	code = VTSessionSetProperties(session, session_properties);
 
