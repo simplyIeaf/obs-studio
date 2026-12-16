@@ -1626,6 +1626,7 @@ static void receive_video(void *param, struct video_data *frame)
 		enc_frame.data[i] = frame->data[i];
 		enc_frame.linesize[i] = frame->linesize[i];
 	}
+	enc_frame.surface = frame->surface;
 
 	if (!encoder->start_ts)
 		encoder->start_ts = frame->timestamp;

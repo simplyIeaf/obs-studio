@@ -214,6 +214,12 @@ bool load_graphics_imports(struct gs_exports *exports, void *module, const char 
 	GRAPHICS_IMPORT(device_texture_open_shared);
 	GRAPHICS_IMPORT(device_texture_create_from_iosurface);
 	GRAPHICS_IMPORT(gs_texture_rebind_iosurface);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_create);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_destroy);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_get_texture);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_acquire);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_wait);
+	GRAPHICS_IMPORT_OPTIONAL(device_zerocopy_get_data);
 
 	/* win32 specific functions */
 #elif _WIN32

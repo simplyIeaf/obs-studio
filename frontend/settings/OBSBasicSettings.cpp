@@ -550,6 +550,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->hdrNominalPeakLevel,  SCROLL_CHANGED, ADV_CHANGED);
 	HookWidget(ui->disableOSXVSync,      CHECK_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->resetOSXVSync,        CHECK_CHANGED,  ADV_CHANGED);
+	HookWidget(ui->zeroCopyVideo,        CHECK_CHANGED,  ADV_RESTART);
 	if (obs_audio_monitoring_available())
 		HookWidget(ui->monitoringDevice,     COMBO_CHANGED,  ADV_CHANGED);
 #ifdef _WIN32
@@ -681,6 +682,11 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	delete ui->resetOSXVSync;
 	ui->disableOSXVSync = nullptr;
 	ui->resetOSXVSync = nullptr;
+#endif
+
+#ifndef OBS_IOS
+	delete ui->zeroCopyVideo;
+	ui->zeroCopyVideo = nullptr;
 #endif
 
 	connect(ui->streamDelaySec, &QSpinBox::valueChanged, this, &OBSBasicSettings::UpdateStreamDelayEstimate);
@@ -2666,6 +2672,9 @@ void OBSBasicSettings::LoadAdvancedSettings()
 	ui->disableOSXVSync->setChecked(disableOSXVSync);
 	ui->resetOSXVSync->setChecked(resetOSXVSync);
 	ui->resetOSXVSync->setEnabled(disableOSXVSync);
+#ifdef OBS_IOS
+	ui->zeroCopyVideo->setChecked(config_get_bool(App()->GetAppConfig(), "Video", "ZeroCopy"));
+#endif
 #elif _WIN32
 	bool disableAudioDucking = config_get_bool(App()->GetAppConfig(), "Audio", "DisableAudioDucking");
 	ui->disableAudioDucking->setChecked(disableAudioDucking);
@@ -3300,6 +3309,11 @@ void OBSBasicSettings::SaveAdvancedSettings()
 	if (WidgetChanged(ui->resetOSXVSync)) {
 		config_set_bool(App()->GetAppConfig(), "Video", "ResetOSXVSyncOnExit", ui->resetOSXVSync->isChecked());
 	}
+#ifdef OBS_IOS
+	if (WidgetChanged(ui->zeroCopyVideo)) {
+		config_set_bool(App()->GetAppConfig(), "Video", "ZeroCopy", ui->zeroCopyVideo->isChecked());
+	}
+#endif
 #endif
 
 	SaveComboData(ui->colorFormat, "Video", "ColorFormat");

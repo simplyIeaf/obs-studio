@@ -224,6 +224,12 @@ struct gs_exports {
 	gs_texture_t *(*device_texture_open_shared)(gs_device_t *dev, uint32_t handle);
 	bool (*gs_texture_rebind_iosurface)(gs_texture_t *texture, void *iosurf);
 	bool (*device_shared_texture_available)(void);
+	void *(*device_zerocopy_create)(gs_device_t *dev, uint32_t width, uint32_t height, bool full_range);
+	void (*device_zerocopy_destroy)(void *zerocopy);
+	gs_texture_t *(*device_zerocopy_get_texture)(void *zerocopy, uint32_t plane);
+	void *(*device_zerocopy_acquire)(void *zerocopy);
+	void (*device_zerocopy_wait)(void *zerocopy);
+	bool (*device_zerocopy_get_data)(void *pixel_buffer, uint8_t **data, uint32_t *linesize);
 
 #elif _WIN32
 	bool (*device_gdi_texture_available)(void);

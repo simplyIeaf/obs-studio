@@ -1085,19 +1085,8 @@ fail:
 	return false;
 }
 
-bool get_cached_pixel_buffer(struct vt_encoder *enc, CVPixelBufferRef *buf)
+static void set_pixel_buffer_attachments(struct vt_encoder *enc, CVPixelBufferRef pixbuf)
 {
-	OSStatus code;
-	CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(enc->session);
-	if (!pool)
-		return kCVReturnError;
-
-	CVPixelBufferRef pixbuf;
-	code = CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixbuf);
-	if (code != noErr) {
-		goto fail;
-	}
-
 	// Why aren't these already set on the pixel buffer?
 	// I would have expected pixel buffers from the session's
 	// pool to have the correct color space stuff set
@@ -1125,6 +1114,22 @@ bool get_cached_pixel_buffer(struct vt_encoder *enc, CVPixelBufferRef *buf)
 		CFRelease(masteringDisplayColorVolume);
 		CFRelease(contentLightLevel);
 	}
+}
+
+bool get_cached_pixel_buffer(struct vt_encoder *enc, CVPixelBufferRef *buf)
+{
+	OSStatus code;
+	CVPixelBufferPoolRef pool = VTCompressionSessionGetPixelBufferPool(enc->session);
+	if (!pool)
+		return kCVReturnError;
+
+	CVPixelBufferRef pixbuf;
+	code = CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixbuf);
+	if (code != noErr) {
+		goto fail;
+	}
+
+	set_pixel_buffer_attachments(enc, pixbuf);
 
 	*buf = pixbuf;
 	return true;
@@ -1145,39 +1150,53 @@ static bool vt_encode(void *data, struct encoder_frame *frame, struct encoder_pa
 
 	CVPixelBufferRef pixbuf = NULL;
 
-	if (!get_cached_pixel_buffer(enc, &pixbuf)) {
-		VT_BLOG(LOG_ERROR, "Unable to create pixel buffer");
-		goto fail;
-	}
+	if (frame->surface) {
+		CVPixelBufferRef surface = (CVPixelBufferRef)frame->surface;
 
-	code = CVPixelBufferLockBaseAddress(pixbuf, 0);
-	if (code != noErr) {
-		goto fail;
-	}
-
-	for (int i = 0; i < MAX_AV_PLANES; i++) {
-		if (frame->data[i] == NULL)
-			break;
-		uint8_t *p = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixbuf, i);
-		uint8_t *f = frame->data[i];
-		size_t plane_linesize = CVPixelBufferGetBytesPerRowOfPlane(pixbuf, i);
-		size_t plane_height = CVPixelBufferGetHeightOfPlane(pixbuf, i);
-
-		for (size_t j = 0; j < plane_height; j++) {
-			memcpy(p, f, frame->linesize[i]);
-			p += plane_linesize;
-			f += frame->linesize[i];
+		if (CVPixelBufferGetPixelFormatType(surface) == (OSType)enc->vt_pix_fmt &&
+		    CVPixelBufferGetWidth(surface) == (size_t)enc->width &&
+		    CVPixelBufferGetHeight(surface) == (size_t)enc->height) {
+			pixbuf = (CVPixelBufferRef)CFRetain(surface);
+			set_pixel_buffer_attachments(enc, pixbuf);
 		}
 	}
 
-	code = CVPixelBufferUnlockBaseAddress(pixbuf, 0);
-	if (code != noErr) {
-		goto fail;
+	if (!pixbuf) {
+		if (!get_cached_pixel_buffer(enc, &pixbuf)) {
+			VT_BLOG(LOG_ERROR, "Unable to create pixel buffer");
+			goto fail;
+		}
+
+		code = CVPixelBufferLockBaseAddress(pixbuf, 0);
+		if (code != noErr) {
+			goto fail;
+		}
+
+		for (int i = 0; i < MAX_AV_PLANES; i++) {
+			if (frame->data[i] == NULL)
+				break;
+			uint8_t *p = (uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pixbuf, i);
+			uint8_t *f = frame->data[i];
+			size_t plane_linesize = CVPixelBufferGetBytesPerRowOfPlane(pixbuf, i);
+			size_t plane_height = CVPixelBufferGetHeightOfPlane(pixbuf, i);
+
+			for (size_t j = 0; j < plane_height; j++) {
+				memcpy(p, f, frame->linesize[i]);
+				p += plane_linesize;
+				f += frame->linesize[i];
+			}
+		}
+
+		code = CVPixelBufferUnlockBaseAddress(pixbuf, 0);
+		if (code != noErr) {
+			goto fail;
+		}
 	}
 
 	code = VTCompressionSessionEncodeFrame(enc->session, pixbuf, pts, dur, NULL, pixbuf, NULL);
 	if (code != noErr) {
 		blog(LOG_WARNING, "[videotoolbox] encode failed with status %d", (int)code);
+		CFRelease(pixbuf);
 		goto fail;
 	}
 

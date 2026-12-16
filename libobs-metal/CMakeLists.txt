@@ -38,6 +38,7 @@ target_sources(
     metal-swapchain.swift
     metal-texture2d.swift
     metal-texture3d.swift
+    metal-zerocopy.swift
     metal-unimplemented.swift
     metal-vertexbuffer.swift
     metal-zstencilbuffer.swift

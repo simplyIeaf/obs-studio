@@ -38,7 +38,23 @@ struct cached_frame_info {
 	struct video_data frame;
 	int skipped;
 	int count;
+	struct video_data owned;
+	void (*release)(void *surface);
 };
+
+static inline void release_cached_surface(struct cached_frame_info *cfi)
+{
+	if (!cfi->frame.surface)
+		return;
+
+	if (cfi->release)
+		cfi->release(cfi->frame.surface);
+
+	memcpy(cfi->frame.data, cfi->owned.data, sizeof(cfi->frame.data));
+	memcpy(cfi->frame.linesize, cfi->owned.linesize, sizeof(cfi->frame.linesize));
+	cfi->frame.surface = NULL;
+	cfi->release = NULL;
+}
 
 struct video_input {
 	struct video_scale_info conversion;
@@ -111,6 +127,7 @@ static inline bool scale_video_output(struct video_input *input, struct video_da
 					     (const uint8_t *const *)data->data, data->linesize);
 
 		if (success) {
+			data->surface = NULL;
 			for (size_t i = 0; i < MAX_AV_PLANES; i++) {
 				data->data[i] = frame->data[i];
 				data->linesize[i] = frame->linesize[i];
@@ -231,6 +248,10 @@ static inline void init_cache(struct video_output *video)
 		frame = (struct video_frame *)&video->cache[i];
 
 		video_frame_init(frame, video->info.format, video->info.width, video->info.height);
+
+		memcpy(video->cache[i].owned.data, video->cache[i].frame.data, sizeof(video->cache[i].owned.data));
+		memcpy(video->cache[i].owned.linesize, video->cache[i].frame.linesize,
+		       sizeof(video->cache[i].owned.linesize));
 	}
 
 	video->available_frames = video->info.cache_size;
@@ -288,8 +309,10 @@ void video_output_close(video_t *video)
 		video_input_free(&video->inputs.array[i]);
 	da_free(video->inputs);
 
-	for (size_t i = 0; i < video->info.cache_size; i++)
+	for (size_t i = 0; i < video->info.cache_size; i++) {
+		release_cached_surface(&video->cache[i]);
 		video_frame_free((struct video_frame *)&video->cache[i]);
+	}
 
 	pthread_mutex_unlock(&video->input_mutex);
 	os_sem_destroy(video->update_semaphore);
@@ -530,6 +553,7 @@ bool video_output_lock_frame(video_t *video, struct video_frame *frame, int coun
 		}
 
 		cfi = &video->cache[video->last_added];
+		release_cached_surface(cfi);
 		cfi->frame.timestamp = timestamp;
 		cfi->count = count;
 		cfi->skipped = 0;
@@ -542,6 +566,30 @@ bool video_output_lock_frame(video_t *video, struct video_frame *frame, int coun
 	pthread_mutex_unlock(&video->data_mutex);
 
 	return locked;
+}
+
+void video_output_attach_surface(video_t *video, void *surface, void (*release)(void *surface),
+				 uint8_t *const data[MAX_AV_PLANES], const uint32_t linesize[MAX_AV_PLANES])
+{
+	if (!video || !surface)
+		return;
+
+	video = get_root(video);
+
+	pthread_mutex_lock(&video->data_mutex);
+
+	struct cached_frame_info *cfi = &video->cache[video->last_added];
+	release_cached_surface(cfi);
+
+	for (size_t i = 0; i < MAX_AV_PLANES; i++) {
+		cfi->frame.data[i] = data[i];
+		cfi->frame.linesize[i] = linesize[i];
+	}
+
+	cfi->frame.surface = surface;
+	cfi->release = release;
+
+	pthread_mutex_unlock(&video->data_mutex);
 }
 
 void video_output_unlock_frame(video_t *video)

@@ -935,6 +935,7 @@ EXPORT void obs_remove_raw_audio_callback(size_t mix_idx, audio_output_callback_
 
 EXPORT uint64_t obs_get_video_frame_time(void);
 
+EXPORT void obs_set_video_zerocopy(bool enable);
 EXPORT void obs_set_external_video_mode(bool enable);
 EXPORT bool obs_get_external_video_mode(void);
 EXPORT bool obs_external_video_pending(void);

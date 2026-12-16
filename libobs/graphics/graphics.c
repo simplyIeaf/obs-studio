@@ -3021,6 +3021,77 @@ bool gs_texture_rebind_iosurface(gs_texture_t *texture, void *iosurf)
 	return graphics->exports.gs_texture_rebind_iosurface(texture, iosurf);
 }
 
+bool gs_zerocopy_available(void)
+{
+	if (!gs_valid("gs_zerocopy_available"))
+		return false;
+
+	const struct gs_exports *exports = &thread_graphics->exports;
+	return exports->device_zerocopy_create && exports->device_zerocopy_destroy &&
+	       exports->device_zerocopy_get_texture && exports->device_zerocopy_acquire &&
+	       exports->device_zerocopy_wait && exports->device_zerocopy_get_data;
+}
+
+void *gs_zerocopy_create(uint32_t width, uint32_t height, bool full_range)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!gs_valid("gs_zerocopy_create") || !graphics->exports.device_zerocopy_create)
+		return NULL;
+
+	return graphics->exports.device_zerocopy_create(graphics->device, width, height, full_range);
+}
+
+void gs_zerocopy_destroy(void *zerocopy)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!zerocopy || !gs_valid("gs_zerocopy_destroy") || !graphics->exports.device_zerocopy_destroy)
+		return;
+
+	graphics->exports.device_zerocopy_destroy(zerocopy);
+}
+
+gs_texture_t *gs_zerocopy_get_texture(void *zerocopy, uint32_t plane)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!zerocopy || !gs_valid("gs_zerocopy_get_texture") || !graphics->exports.device_zerocopy_get_texture)
+		return NULL;
+
+	return graphics->exports.device_zerocopy_get_texture(zerocopy, plane);
+}
+
+void *gs_zerocopy_acquire(void *zerocopy)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!zerocopy || !gs_valid("gs_zerocopy_acquire") || !graphics->exports.device_zerocopy_acquire)
+		return NULL;
+
+	return graphics->exports.device_zerocopy_acquire(zerocopy);
+}
+
+void gs_zerocopy_wait(void *zerocopy)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!zerocopy || !gs_valid("gs_zerocopy_wait") || !graphics->exports.device_zerocopy_wait)
+		return;
+
+	graphics->exports.device_zerocopy_wait(zerocopy);
+}
+
+bool gs_zerocopy_get_data(void *pixel_buffer, uint8_t **data, uint32_t *linesize)
+{
+	graphics_t *graphics = thread_graphics;
+
+	if (!pixel_buffer || !gs_valid("gs_zerocopy_get_data") || !graphics->exports.device_zerocopy_get_data)
+		return false;
+
+	return graphics->exports.device_zerocopy_get_data(pixel_buffer, data, linesize);
+}
+
 bool gs_shared_texture_available(void)
 {
 	if (!gs_valid("gs_shared_texture_available"))

@@ -24,6 +24,10 @@
 #include "media-io/format-conversion.h"
 #include "media-io/video-frame.h"
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -563,7 +567,15 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
 #endif
 		}
 
-		if (video->gpu_conversion) {
+		bool convert = true;
+#ifdef __APPLE__
+		if (video->zerocopy && raw_active && !gpu_active) {
+			video->zerocopy_buffer = gs_zerocopy_acquire(video->zerocopy);
+			convert = video->zerocopy_buffer != NULL;
+		}
+#endif
+
+		if (video->gpu_conversion && convert) {
 			render_convert_texture(video, convert_textures, output_texture);
 		}
 
@@ -571,7 +583,7 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
 			output_gpu_encoders(video, raw_active);
 		}
 
-		if (raw_active) {
+		if (raw_active && !video->zerocopy) {
 			stage_output_texture(video, cur_texture, convert_textures, output_texture, copy_surfaces,
 					     channel_count);
 		}
@@ -868,6 +880,51 @@ static const char *output_frame_render_video_name = "render_video";
 static const char *output_frame_download_frame_name = "download_frame";
 static const char *output_frame_gs_flush_name = "gs_flush";
 static const char *output_frame_output_video_data_name = "output_video_data";
+#ifdef __APPLE__
+static void zerocopy_release(void *surface)
+{
+	CFRelease(surface);
+}
+
+struct zerocopy_frame {
+	void *buffer;
+	uint8_t *data[MAX_AV_PLANES];
+	uint32_t linesize[MAX_AV_PLANES];
+};
+
+static inline void zerocopy_finish(struct obs_core_video_mix *video, struct zerocopy_frame *frame)
+{
+	if (!video->zerocopy_buffer)
+		return;
+
+	frame->buffer = video->zerocopy_buffer;
+	video->zerocopy_buffer = NULL;
+
+	gs_zerocopy_wait(video->zerocopy);
+
+	if (!gs_zerocopy_get_data(frame->buffer, frame->data, frame->linesize)) {
+		CFRelease(frame->buffer);
+		frame->buffer = NULL;
+	}
+}
+
+static inline void output_video_surface(struct obs_core_video_mix *video, struct zerocopy_frame *frame,
+					uint64_t timestamp, int count)
+{
+	struct video_frame cache_frame;
+
+	if (!video_output_lock_frame(video->video, &cache_frame, count, timestamp)) {
+		CFRelease(frame->buffer);
+		frame->buffer = NULL;
+		return;
+	}
+
+	video_output_attach_surface(video->video, frame->buffer, zerocopy_release, frame->data, frame->linesize);
+	video_output_unlock_frame(video->video);
+	frame->buffer = NULL;
+}
+#endif
+
 static inline void output_frame(struct obs_core_video_mix *video)
 {
 	const bool raw_active = video->raw_was_active;
@@ -877,6 +934,9 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	int prev_texture = cur_texture == 0 ? NUM_TEXTURES - 1 : cur_texture - 1;
 	struct video_data frame;
 	bool frame_ready = 0;
+#ifdef __APPLE__
+	struct zerocopy_frame zerocopy = {0};
+#endif
 
 	memset(&frame, 0, sizeof(struct video_data));
 
@@ -889,7 +949,12 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	GS_DEBUG_MARKER_END();
 	profile_end(output_frame_render_video_name);
 
-	if (raw_active) {
+#ifdef __APPLE__
+	if (raw_active && video->zerocopy) {
+		zerocopy_finish(video, &zerocopy);
+	} else
+#endif
+		if (raw_active) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);
@@ -902,7 +967,24 @@ static inline void output_frame(struct obs_core_video_mix *video)
 	gs_leave_context();
 	profile_end(output_frame_gs_context_name);
 
-	if (raw_active && frame_ready) {
+#ifdef __APPLE__
+	if (raw_active && video->zerocopy) {
+		if (video->vframe_info_buffer.size >= sizeof(struct obs_vframe_info)) {
+			struct obs_vframe_info vframe_info;
+			deque_pop_front(&video->vframe_info_buffer, &vframe_info, sizeof(vframe_info));
+
+			if (zerocopy.buffer) {
+				profile_start(output_frame_output_video_data_name);
+				output_video_surface(video, &zerocopy, vframe_info.timestamp, vframe_info.count);
+				profile_end(output_frame_output_video_data_name);
+			}
+		}
+
+		if (zerocopy.buffer)
+			CFRelease(zerocopy.buffer);
+	} else
+#endif
+		if (raw_active && frame_ready) {
 		struct obs_vframe_info vframe_info;
 		deque_pop_front(&video->vframe_info_buffer, &vframe_info, sizeof(vframe_info));
 
@@ -939,6 +1021,12 @@ static void external_reset_frame_locked(void)
 	external_width = 0;
 	external_height = 0;
 	external_valid = false;
+}
+
+void obs_set_video_zerocopy(bool enable)
+{
+	if (obs)
+		obs->video.zerocopy_requested = enable;
 }
 
 void obs_set_external_video_mode(bool enable)

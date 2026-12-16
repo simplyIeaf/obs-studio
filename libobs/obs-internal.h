@@ -335,6 +335,9 @@ struct obs_task_info {
 struct obs_core_video_mix {
 	struct obs_view *view;
 
+	void *zerocopy;
+	void *zerocopy_buffer;
+
 	gs_stagesurf_t *active_copy_surfaces[NUM_TEXTURES][NUM_CHANNELS];
 	gs_stagesurf_t *copy_surfaces[NUM_TEXTURES][NUM_CHANNELS];
 	gs_texture_t *convert_textures[NUM_CHANNELS];
@@ -391,6 +394,7 @@ extern void obs_free_video_mix(struct obs_core_video_mix *video);
 
 struct obs_core_video {
 	graphics_t *graphics;
+	bool zerocopy_requested;
 	gs_effect_t *default_effect;
 	gs_effect_t *default_rect_effect;
 	gs_effect_t *opaque_effect;

@@ -1549,6 +1549,10 @@ int OBSBasic::ResetVideo()
 		config_set_uint(activeConfiguration, "Video", "OutputCY", ovi.base_height);
 	}
 
+#ifdef OBS_IOS
+	obs_set_video_zerocopy(config_get_bool(App()->GetAppConfig(), "Video", "ZeroCopy"));
+#endif
+
 	ret = AttemptToResetVideo(&ovi);
 	if (ret == OBS_VIDEO_CURRENTLY_ACTIVE) {
 		blog(LOG_WARNING, "Tried to reset when already active");

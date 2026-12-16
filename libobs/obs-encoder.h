@@ -156,6 +156,9 @@ struct encoder_frame {
 
 	/** Presentation timestamp */
 	int64_t pts;
+
+	/** Optional platform pixel buffer backing the video planes (not owned) */
+	void *surface;
 };
 
 /** Encoder region of interest */

@@ -825,6 +825,14 @@ EXPORT bool gs_texture_rebind_iosurface(gs_texture_t *texture, void *iosurf);
 EXPORT gs_texture_t *gs_texture_open_shared(uint32_t handle);
 EXPORT bool gs_shared_texture_available(void);
 
+EXPORT bool gs_zerocopy_available(void);
+EXPORT void *gs_zerocopy_create(uint32_t width, uint32_t height, bool full_range);
+EXPORT void gs_zerocopy_destroy(void *zerocopy);
+EXPORT gs_texture_t *gs_zerocopy_get_texture(void *zerocopy, uint32_t plane);
+EXPORT void *gs_zerocopy_acquire(void *zerocopy);
+EXPORT void gs_zerocopy_wait(void *zerocopy);
+EXPORT bool gs_zerocopy_get_data(void *pixel_buffer, uint8_t **data, uint32_t *linesize);
+
 #elif _WIN32
 
 EXPORT bool gs_gdi_texture_available(void);

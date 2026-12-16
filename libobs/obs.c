@@ -24,6 +24,10 @@
 #include "obs.h"
 #include "obs-internal.h"
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 struct obs_core *obs = NULL;
 
 static THREAD_LOCAL bool is_ui_thread = false;
@@ -202,6 +206,33 @@ static bool obs_init_gpu_conversion(struct obs_core_video_mix *video)
 			success = false;
 		break;
 	case VIDEO_FORMAT_NV12:
+#ifdef __APPLE__
+		if (obs->video.zerocopy_requested && gs_zerocopy_available()) {
+			video->zerocopy =
+				gs_zerocopy_create(info->width, info->height, info->range == VIDEO_RANGE_FULL);
+			if (video->zerocopy) {
+				video->convert_textures[0] = gs_zerocopy_get_texture(video->zerocopy, 0);
+				video->convert_textures[1] = gs_zerocopy_get_texture(video->zerocopy, 1);
+			}
+
+			if (video->convert_textures[0] && video->convert_textures[1]) {
+				blog(LOG_INFO, "Zero-copy NV12 output enabled");
+				break;
+			}
+
+			blog(LOG_WARNING, "Zero-copy NV12 output unavailable, using the regular path");
+			for (size_t c = 0; c < NUM_CHANNELS; c++) {
+				if (video->convert_textures[c]) {
+					gs_texture_destroy(video->convert_textures[c]);
+					video->convert_textures[c] = NULL;
+				}
+			}
+			if (video->zerocopy) {
+				gs_zerocopy_destroy(video->zerocopy);
+				video->zerocopy = NULL;
+			}
+		}
+#endif
 		video->convert_textures[0] =
 			gs_texture_create(info->width, info->height, GS_R8, 1, NULL, GS_RENDER_TARGET);
 		video->convert_textures[1] =
@@ -781,6 +812,13 @@ static void obs_free_render_textures(struct obs_core_video_mix *video)
 
 	gs_texture_destroy(video->render_texture);
 
+#ifdef __APPLE__
+	if (video->zerocopy_buffer) {
+		CFRelease(video->zerocopy_buffer);
+		video->zerocopy_buffer = NULL;
+	}
+#endif
+
 	for (size_t c = 0; c < NUM_CHANNELS; c++) {
 		if (video->convert_textures[c]) {
 			gs_texture_destroy(video->convert_textures[c]);
@@ -791,6 +829,13 @@ static void obs_free_render_textures(struct obs_core_video_mix *video)
 			video->convert_textures_encode[c] = NULL;
 		}
 	}
+
+#ifdef __APPLE__
+	if (video->zerocopy) {
+		gs_zerocopy_destroy(video->zerocopy);
+		video->zerocopy = NULL;
+	}
+#endif
 
 	gs_texture_destroy(video->output_texture);
 	video->render_texture = NULL;

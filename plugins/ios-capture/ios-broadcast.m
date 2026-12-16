@@ -1,6 +1,5 @@
 #import <Accelerate/Accelerate.h>
 #import <Foundation/Foundation.h>
-#import <IOSurface/IOSurface.h>
 #import <ReplayKit/ReplayKit.h>
 #import <UIKit/UIKit.h>
 
@@ -19,6 +18,7 @@
 #include <util/threading.h>
 
 #include "ios-broadcast-protocol.h"
+#include "ios-surface.h"
 #include "ios-capture.h"
 
 struct broadcast_entry {
@@ -125,20 +125,6 @@ static void deliver_video(const struct obs_broadcast_header *header, uint8_t *pa
 		      header->stride1);
 }
 
-typedef IOSurfaceRef (*surface_lookup_t)(IOSurfaceID id);
-
-static surface_lookup_t surface_lookup(void)
-{
-	static surface_lookup_t lookup;
-	static dispatch_once_t once;
-
-	dispatch_once(&once, ^{
-		lookup = (surface_lookup_t)dlsym(RTLD_DEFAULT, "IOSurfaceLookup");
-	});
-
-	return lookup;
-}
-
 static bool grow_buffer(struct rotate_buffer *buffer, size_t size)
 {
 	if (size <= buffer->capacity)
@@ -155,11 +141,11 @@ static bool grow_buffer(struct rotate_buffer *buffer, size_t size)
 
 static bool deliver_surface(const struct obs_broadcast_header *header, struct rotate_buffer *buffer)
 {
-	surface_lookup_t lookup = surface_lookup();
-	if (!lookup)
+	const struct obs_surface_api *api = obs_surface_get_api();
+	if (!api)
 		return false;
 
-	IOSurfaceRef surface = lookup(header->surface_id);
+	void *surface = api->lookup(header->surface_id);
 	if (!surface)
 		return false;
 
@@ -174,14 +160,14 @@ static bool deliver_surface(const struct obs_broadcast_header *header, struct ro
 	bool planar = format != OBS_BROADCAST_FORMAT_BGRA;
 	bool ok = false;
 
-	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == 0) {
-		uint32_t width = (uint32_t)IOSurfaceGetWidth(surface);
-		uint32_t height = (uint32_t)IOSurfaceGetHeight(surface);
+	if (api->lock(surface, OBS_SURFACE_LOCK_READ_ONLY, NULL) == 0) {
+		uint32_t width = (uint32_t)api->width(surface);
+		uint32_t height = (uint32_t)api->height(surface);
 
-		uint8_t *plane0 = planar ? IOSurfaceGetBaseAddressOfPlane(surface, 0) : IOSurfaceGetBaseAddress(surface);
-		uint8_t *plane1 = planar ? IOSurfaceGetBaseAddressOfPlane(surface, 1) : NULL;
-		size_t stride0 = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 0) : IOSurfaceGetBytesPerRow(surface);
-		size_t stride1 = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 1) : 0;
+		uint8_t *plane0 = planar ? api->plane_base_address(surface, 0) : api->base_address(surface);
+		uint8_t *plane1 = planar ? api->plane_base_address(surface, 1) : NULL;
+		size_t stride0 = planar ? api->plane_bytes_per_row(surface, 0) : api->bytes_per_row(surface);
+		size_t stride1 = planar ? api->plane_bytes_per_row(surface, 1) : 0;
 
 		if (plane0 && (!planar || plane1) && width && height && width == header->width &&
 		    height == header->height) {
@@ -231,7 +217,7 @@ static bool deliver_surface(const struct obs_broadcast_header *header, struct ro
 			}
 		}
 
-		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+		api->unlock(surface, OBS_SURFACE_LOCK_READ_ONLY, NULL);
 	}
 
 	CFRelease(surface);

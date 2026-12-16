@@ -2,7 +2,6 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
-#import <IOSurface/IOSurface.h>
 #import <ReplayKit/ReplayKit.h>
 
 #include <arpa/inet.h>
@@ -14,6 +13,7 @@
 #include <unistd.h>
 
 #include "../ios-broadcast-protocol.h"
+#include "../ios-surface.h"
 
 #define MAX_PENDING_AUDIO 48
 
@@ -210,8 +210,12 @@
 	if (orientationRef)
 		CFNumberGetValue(orientationRef, kCFNumberSInt32Type, &orientation);
 
-	if (atomic_load(&_surfaceMode)) {
-		IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixels);
+	const struct obs_surface_api *surfaceApi = atomic_load(&_surfaceMode) ? obs_surface_get_api() : NULL;
+	if (atomic_load(&_surfaceMode) && !surfaceApi)
+		atomic_store(&_surfaceMode, 0);
+
+	if (surfaceApi) {
+		void *surface = surfaceApi->from_pixel_buffer((void *)pixels);
 		if (surface) {
 			memset(&_frameHeader, 0, sizeof(_frameHeader));
 			_frameHeader.magic = OBS_BROADCAST_MAGIC;
@@ -219,7 +223,7 @@
 			_frameHeader.format = format | OBS_BROADCAST_FORMAT_SURFACE;
 			_frameHeader.width = (uint32_t)CVPixelBufferGetWidth(pixels);
 			_frameHeader.height = (uint32_t)CVPixelBufferGetHeight(pixels);
-			_frameHeader.surface_id = IOSurfaceGetID(surface);
+			_frameHeader.surface_id = surfaceApi->get_id(surface);
 			_frameHeader.orientation = orientation;
 			uint64_t surfaceTime = [self timestampNs:sampleBuffer];
 			_frameHeader.timestamp_low = (uint32_t)(surfaceTime & 0xFFFFFFFFu);
