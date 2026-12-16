@@ -1,8 +1,11 @@
+#import <Accelerate/Accelerate.h>
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
 #import <ReplayKit/ReplayKit.h>
 #import <UIKit/UIKit.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
@@ -52,31 +55,51 @@ static bool read_all(int fd, void *data, size_t length)
 	return true;
 }
 
-static void deliver_video(const struct obs_broadcast_header *header, uint8_t *payload)
+static uint64_t resolve_timestamp(const struct obs_broadcast_header *header, uint64_t offset_ns)
 {
+	uint64_t now = os_gettime_ns();
+	uint64_t sent = ((uint64_t)header->timestamp_high << 32) | header->timestamp_low;
 
+	if (!sent)
+		return now > offset_ns ? now - offset_ns : now;
+
+	uint64_t difference = sent > now ? sent - now : now - sent;
+	if (difference > 1500000000ULL)
+		return now > offset_ns ? now - offset_ns : now;
+
+	return sent;
+}
+
+struct rotate_buffer {
+	uint8_t *data;
+	size_t capacity;
+};
+
+static void output_planes(const struct obs_broadcast_header *header, uint32_t format_id, uint32_t width,
+			  uint32_t height, uint8_t *plane0, uint32_t stride0, uint8_t *plane1, uint32_t stride1)
+{
 	enum video_format format = VIDEO_FORMAT_BGRA;
 	bool full_range = true;
 
-	if (header->format == OBS_BROADCAST_FORMAT_NV12_FULL) {
+	if (format_id == OBS_BROADCAST_FORMAT_NV12_FULL) {
 		format = VIDEO_FORMAT_NV12;
-	} else if (header->format == OBS_BROADCAST_FORMAT_NV12_VIDEO) {
+	} else if (format_id == OBS_BROADCAST_FORMAT_NV12_VIDEO) {
 		format = VIDEO_FORMAT_NV12;
 		full_range = false;
 	}
 
 	struct obs_source_frame frame = {0};
-	frame.width = header->width;
-	frame.height = header->height;
+	frame.width = width;
+	frame.height = height;
 	frame.format = format;
 	frame.full_range = full_range;
-	frame.timestamp = os_gettime_ns();
-	frame.data[0] = payload;
-	frame.linesize[0] = header->stride0;
+	frame.timestamp = resolve_timestamp(header, 0);
+	frame.data[0] = plane0;
+	frame.linesize[0] = stride0;
 
 	if (format == VIDEO_FORMAT_NV12) {
-		frame.data[1] = payload + (size_t)header->stride0 * header->height;
-		frame.linesize[1] = header->stride1;
+		frame.data[1] = plane1;
+		frame.linesize[1] = stride1;
 		video_format_get_parameters_for_format(VIDEO_CS_709, full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
 						       format, frame.color_matrix, frame.color_range_min,
 						       frame.color_range_max);
@@ -90,6 +113,131 @@ static void deliver_video(const struct obs_broadcast_header *header, uint8_t *pa
 	pthread_mutex_unlock(&entries_mutex);
 }
 
+static void deliver_video(const struct obs_broadcast_header *header, uint8_t *payload)
+{
+	uint32_t format = header->format & OBS_BROADCAST_FORMAT_MASK;
+	uint8_t *plane1 = NULL;
+
+	if (format != OBS_BROADCAST_FORMAT_BGRA)
+		plane1 = payload + (size_t)header->stride0 * header->height;
+
+	output_planes(header, format, header->width, header->height, payload, header->stride0, plane1,
+		      header->stride1);
+}
+
+typedef IOSurfaceRef (*surface_lookup_t)(IOSurfaceID id);
+
+static surface_lookup_t surface_lookup(void)
+{
+	static surface_lookup_t lookup;
+	static dispatch_once_t once;
+
+	dispatch_once(&once, ^{
+		lookup = (surface_lookup_t)dlsym(RTLD_DEFAULT, "IOSurfaceLookup");
+	});
+
+	return lookup;
+}
+
+static bool grow_buffer(struct rotate_buffer *buffer, size_t size)
+{
+	if (size <= buffer->capacity)
+		return true;
+
+	uint8_t *grown = brealloc(buffer->data, size);
+	if (!grown)
+		return false;
+
+	buffer->data = grown;
+	buffer->capacity = size;
+	return true;
+}
+
+static bool deliver_surface(const struct obs_broadcast_header *header, struct rotate_buffer *buffer)
+{
+	surface_lookup_t lookup = surface_lookup();
+	if (!lookup)
+		return false;
+
+	IOSurfaceRef surface = lookup(header->surface_id);
+	if (!surface)
+		return false;
+
+	static bool logged;
+	if (!logged) {
+		logged = true;
+		blog(LOG_INFO, "[ios-broadcast] receiving screen frames through IOSurface (%ux%u)", header->width,
+		     header->height);
+	}
+
+	uint32_t format = header->format & OBS_BROADCAST_FORMAT_MASK;
+	bool planar = format != OBS_BROADCAST_FORMAT_BGRA;
+	bool ok = false;
+
+	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+		uint32_t width = (uint32_t)IOSurfaceGetWidth(surface);
+		uint32_t height = (uint32_t)IOSurfaceGetHeight(surface);
+
+		uint8_t *plane0 = planar ? IOSurfaceGetBaseAddressOfPlane(surface, 0) : IOSurfaceGetBaseAddress(surface);
+		uint8_t *plane1 = planar ? IOSurfaceGetBaseAddressOfPlane(surface, 1) : NULL;
+		size_t stride0 = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 0) : IOSurfaceGetBytesPerRow(surface);
+		size_t stride1 = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, 1) : 0;
+
+		if (plane0 && (!planar || plane1) && width && height && width == header->width &&
+		    height == header->height) {
+			int rotation = -1;
+			if (header->orientation == 3)
+				rotation = kRotate180DegreesClockwise;
+			else if (header->orientation == 6)
+				rotation = kRotate90DegreesClockwise;
+			else if (header->orientation == 8)
+				rotation = kRotate90DegreesCounterClockwise;
+
+			if (rotation < 0) {
+				output_planes(header, format, width, height, plane0, (uint32_t)stride0, plane1,
+					      (uint32_t)stride1);
+				ok = true;
+			} else {
+				bool swap = rotation != kRotate180DegreesClockwise;
+				uint32_t out_width = swap ? height : width;
+				uint32_t out_height = swap ? width : height;
+				size_t out_stride0 = planar ? out_width : (size_t)out_width * 4;
+				size_t out_stride1 = planar ? out_width : 0;
+				size_t size0 = out_stride0 * out_height;
+				size_t size1 = planar ? out_stride1 * (out_height / 2) : 0;
+
+				if (grow_buffer(buffer, size0 + size1)) {
+					vImage_Buffer src0 = {plane0, height, width, stride0};
+					vImage_Buffer src1 = {plane1, height / 2, width / 2, stride1};
+					vImage_Buffer d0 = {buffer->data, out_height, out_width, out_stride0};
+
+					if (planar) {
+						vImage_Buffer d1 = {buffer->data + size0, out_height / 2, out_width / 2,
+								    out_stride1};
+						vImageRotate90_Planar8(&src0, &d0, (uint8_t)rotation, 0, kvImageNoFlags);
+						vImageRotate90_Planar16U(&src1, &d1, (uint8_t)rotation, 0,
+									 kvImageNoFlags);
+					} else {
+						Pixel_8888 background = {0, 0, 0, 0};
+						vImageRotate90_ARGB8888(&src0, &d0, (uint8_t)rotation, background,
+									kvImageNoFlags);
+					}
+
+					output_planes(header, format, out_width, out_height, buffer->data,
+						      (uint32_t)out_stride0, planar ? buffer->data + size0 : NULL,
+						      (uint32_t)out_stride1);
+					ok = true;
+				}
+			}
+		}
+
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+	}
+
+	CFRelease(surface);
+	return ok;
+}
+
 static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *payload)
 {
 	uint32_t channels = header->channels;
@@ -101,7 +249,7 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 	audio.frames = frames;
 	audio.samples_per_sec = header->sample_rate;
 	audio.speakers = channels == 1 ? SPEAKERS_MONO : SPEAKERS_STEREO;
-	audio.timestamp = os_gettime_ns() - util_mul_div64(frames, 1000000000ULL, header->sample_rate);
+	audio.timestamp = resolve_timestamp(header, util_mul_div64(frames, 1000000000ULL, header->sample_rate));
 
 	if (is_float && header->bits == 32) {
 		audio.format = planar ? AUDIO_FORMAT_FLOAT_PLANAR : AUDIO_FORMAT_FLOAT;
@@ -137,6 +285,7 @@ static void *client_main(void *argument)
 	struct obs_broadcast_header header;
 	uint8_t *payload_buffer = NULL;
 	size_t payload_capacity = 0;
+	struct rotate_buffer rotated = {0};
 
 	os_set_thread_name("ios-broadcast-client");
 
@@ -148,6 +297,13 @@ static void *client_main(void *argument)
 	while (server_running && read_all(fd, &header, sizeof(header))) {
 		if (header.magic != OBS_BROADCAST_MAGIC || header.payload > 64u * 1024u * 1024u)
 			break;
+
+		if (header.type == OBS_BROADCAST_VIDEO && (header.format & OBS_BROADCAST_FORMAT_SURFACE)) {
+			uint8_t ack = deliver_surface(&header, &rotated) ? 1 : 0;
+			if (send(fd, &ack, 1, 0) != 1)
+				break;
+			continue;
+		}
 
 		if (header.payload > payload_capacity) {
 			uint8_t *grown = brealloc(payload_buffer, header.payload);
@@ -170,6 +326,7 @@ static void *client_main(void *argument)
 	__sync_bool_compare_and_swap(&active_client, fd, -1);
 	close(fd);
 	bfree(payload_buffer);
+	bfree(rotated.data);
 	return NULL;
 }
 

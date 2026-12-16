@@ -425,6 +425,10 @@ void sample_encoded_callback(void *data, void *source, OSStatus status, VTEncode
 
 static inline CFDictionaryRef create_encoder_spec(const char *vt_encoder_id)
 {
+#if TARGET_OS_IPHONE
+	UNUSED_PARAMETER(vt_encoder_id);
+	return NULL;
+#else
 	CFStringRef id = CFStringCreateWithFileSystemRepresentation(NULL, vt_encoder_id);
 
 	CFTypeRef keys[1] = {kVTVideoEncoderSpecification_EncoderID};
@@ -436,6 +440,7 @@ static inline CFDictionaryRef create_encoder_spec(const char *vt_encoder_id)
 	CFRelease(id);
 
 	return encoder_spec;
+#endif
 }
 
 static inline CFDictionaryRef create_prores_encoder_spec(CMVideoCodecType target_codec_type, bool hardware_accelerated)
@@ -472,16 +477,21 @@ static inline CFDictionaryRef create_pixbuf_spec(struct vt_encoder *enc)
 	CFNumberRef PixelFormat = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &enc->vt_pix_fmt);
 	CFNumberRef Width = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &enc->width);
 	CFNumberRef Height = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &enc->height);
+	CFDictionaryRef IOSurfaceProperties = CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
+								 &kCFTypeDictionaryKeyCallBacks,
+								 &kCFTypeDictionaryValueCallBacks);
 
-	CFTypeRef keys[3] = {kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey};
-	CFTypeRef values[3] = {PixelFormat, Width, Height};
+	CFTypeRef keys[4] = {kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelBufferHeightKey,
+			     kCVPixelBufferIOSurfacePropertiesKey};
+	CFTypeRef values[4] = {PixelFormat, Width, Height, IOSurfaceProperties};
 
 	CFDictionaryRef pixbuf_spec = CFDictionaryCreate(
-		kCFAllocatorDefault, keys, values, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		kCFAllocatorDefault, keys, values, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 
 	CFRelease(PixelFormat);
 	CFRelease(Width);
 	CFRelease(Height);
+	CFRelease(IOSurfaceProperties);
 
 	return pixbuf_spec;
 }
@@ -490,7 +500,7 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 {
 	OSStatus code;
 
-	VTCompressionSessionRef s;
+	VTCompressionSessionRef s = NULL;
 
 	const char *codec_name = obs_encoder_get_codec(enc->encoder);
 
@@ -512,8 +522,12 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 		log_osstatus(LOG_ERROR, enc, "VTCompressionSessionCreate", code);
 	}
 
-	CFRelease(encoder_spec);
+	if (encoder_spec)
+		CFRelease(encoder_spec);
 	CFRelease(pixbuf_spec);
+
+	if (code != noErr || !s)
+		return code != noErr ? code : kVTParameterErr;
 
 #if TARGET_OS_IPHONE
 	enc->hw_enc = s != NULL;
@@ -1192,6 +1206,15 @@ static const char *vt_getname(void *data)
 {
 	struct vt_encoder_type_data *type_data = data;
 
+#if TARGET_OS_IPHONE
+	if (type_data->codec_type == kCMVideoCodecType_H264)
+		return obs_module_text("VTH264EncHW");
+#ifdef ENABLE_HEVC
+	if (type_data->codec_type == kCMVideoCodecType_HEVC)
+		return obs_module_text("VTHEVCEncHW");
+#endif
+#endif
+
 	if (strcmp("Apple H.264 (HW)", type_data->disp_name) == 0) {
 		return obs_module_text("VTH264EncHW");
 	} else if (strcmp("Apple H.264 (SW)", type_data->disp_name) == 0) {
@@ -1398,7 +1421,11 @@ static void vt_defaults(obs_data_t *settings, void *data)
 	obs_data_set_default_string(settings, "profile",
 				    type_data->codec_type == kCMVideoCodecType_H264 ? "high" : "main");
 	obs_data_set_default_int(settings, "codec_type", kCMVideoCodecType_AppleProRes422);
+#if TARGET_OS_IPHONE
+	obs_data_set_default_bool(settings, "bframes", false);
+#else
 	obs_data_set_default_bool(settings, "bframes", true);
+#endif
 	obs_data_set_default_int(settings, "spatial_aq_mode", AQ_AUTO);
 }
 
@@ -1432,8 +1459,30 @@ OBS_MODULE_USE_DEFAULT_LOCALE("mac-videotoolbox", "en-US")
 dispatch_group_t encoder_list_dispatch_group;
 CFArrayRef encoder_list;
 
+#if TARGET_OS_IPHONE
+static void register_ios_encoder(struct obs_encoder_info *info, const char *id, const char *disp_name,
+				 const char *codec, CMVideoCodecType codec_type)
+{
+	struct vt_encoder_type_data *type_data = bzalloc(sizeof(struct vt_encoder_type_data));
+	type_data->disp_name = bstrdup(disp_name);
+	type_data->id = bstrdup(id);
+	type_data->codec_type = codec_type;
+	type_data->hardware_accelerated = true;
+
+	info->id = type_data->id;
+	info->codec = codec;
+	info->get_properties2 = vt_properties_h26x;
+	info->type_data = type_data;
+
+	obs_register_encoder(info);
+}
+#endif
+
 bool obs_module_load(void)
 {
+#if TARGET_OS_IPHONE
+	return true;
+#else
 	dispatch_queue_t queue = dispatch_queue_create("Encoder list load queue", NULL);
 	encoder_list_dispatch_group = dispatch_group_create();
 	dispatch_group_async(encoder_list_dispatch_group, queue, ^{
@@ -1446,6 +1495,7 @@ bool obs_module_load(void)
 	is_apple_silicon = os_get_emulation_status();
 #endif
 	return true;
+#endif
 }
 
 void obs_module_post_load(void)
@@ -1465,6 +1515,17 @@ void obs_module_post_load(void)
 
 	da_init(vt_prores_hardware_encoder_list);
 	da_init(vt_prores_software_encoder_list);
+
+#if TARGET_OS_IPHONE
+	register_ios_encoder(&info, "com.apple.videotoolbox.videoencoder.ave.avc", "Apple H.264 (HW)", "h264",
+			     kCMVideoCodecType_H264);
+#ifdef ENABLE_HEVC
+	register_ios_encoder(&info, "com.apple.videotoolbox.videoencoder.ave.hevc", "Apple HEVC (HW)", "hevc",
+			     kCMVideoCodecType_HEVC);
+#endif
+	VT_LOG(LOG_INFO, "Added VideoToolbox hardware encoders");
+	return;
+#endif
 
 	dispatch_group_wait(encoder_list_dispatch_group, DISPATCH_TIME_FOREVER);
 	dispatch_release(encoder_list_dispatch_group);

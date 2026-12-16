@@ -17,6 +17,9 @@ enum obs_broadcast_video_format {
 	OBS_BROADCAST_FORMAT_NV12_VIDEO = 3,
 };
 
+#define OBS_BROADCAST_FORMAT_SURFACE 0x100u
+#define OBS_BROADCAST_FORMAT_MASK 0xFFu
+
 #define OBS_BROADCAST_AUDIO_FLOAT 0x1u
 #define OBS_BROADCAST_AUDIO_PLANAR 0x2u
 
@@ -34,4 +37,8 @@ struct obs_broadcast_header {
 	uint32_t frames;
 	uint32_t flags;
 	uint32_t payload;
+	uint32_t surface_id;
+	uint32_t orientation;
+	uint32_t timestamp_low;
+	uint32_t timestamp_high;
 };

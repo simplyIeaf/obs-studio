@@ -2,6 +2,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
 #import <ReplayKit/ReplayKit.h>
 
 #include <arpa/inet.h>
@@ -26,6 +27,8 @@
 	_Atomic int _connected;
 	_Atomic int _busy;
 	_Atomic int _pendingAudio;
+	_Atomic int _surfaceMode;
+	CVPixelBufferRef _inflight;
 	uint8_t *_frame;
 	size_t _frameCapacity;
 	size_t _framePayload;
@@ -39,6 +42,8 @@
 	atomic_store(&_connected, 0);
 	atomic_store(&_busy, 0);
 	atomic_store(&_pendingAudio, 0);
+	atomic_store(&_surfaceMode, 1);
+	_inflight = NULL;
 	_queue = dispatch_queue_create("com.obsproject.studio.broadcast.send",
 				       dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
 									       QOS_CLASS_USER_INITIATED, 0));
@@ -54,6 +59,11 @@
 			}
 			atomic_store(&self->_connected, 0);
 		});
+	}
+
+	if (_inflight) {
+		CVPixelBufferRelease(_inflight);
+		_inflight = NULL;
 	}
 
 	free(_frame);
@@ -90,6 +100,9 @@
 
 	struct timeval timeout = {.tv_sec = 1, .tv_usec = 0};
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+
+	struct timeval ackTimeout = {.tv_sec = 0, .tv_usec = 300000};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ackTimeout, sizeof(ackTimeout));
 
 	_fd = fd;
 	atomic_store(&_connected, 1);
@@ -153,6 +166,16 @@
 	return _frame;
 }
 
+- (uint64_t)timestampNs:(CMSampleBufferRef)sampleBuffer
+{
+	CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+	if (!CMTIME_IS_VALID(pts))
+		return 0;
+
+	CMTime converted = CMTimeConvertScale(pts, 1000000000, kCMTimeRoundingMethod_Default);
+	return converted.value > 0 ? (uint64_t)converted.value : 0;
+}
+
 - (void)processSampleBuffer:(CMSampleBufferRef)sampleBuffer withType:(RPSampleBufferType)sampleBufferType
 {
 	if (sampleBufferType == RPSampleBufferTypeVideo)
@@ -186,6 +209,33 @@
 	uint32_t orientation = 1;
 	if (orientationRef)
 		CFNumberGetValue(orientationRef, kCFNumberSInt32Type, &orientation);
+
+	if (atomic_load(&_surfaceMode)) {
+		IOSurfaceRef surface = CVPixelBufferGetIOSurface(pixels);
+		if (surface) {
+			memset(&_frameHeader, 0, sizeof(_frameHeader));
+			_frameHeader.magic = OBS_BROADCAST_MAGIC;
+			_frameHeader.type = OBS_BROADCAST_VIDEO;
+			_frameHeader.format = format | OBS_BROADCAST_FORMAT_SURFACE;
+			_frameHeader.width = (uint32_t)CVPixelBufferGetWidth(pixels);
+			_frameHeader.height = (uint32_t)CVPixelBufferGetHeight(pixels);
+			_frameHeader.surface_id = IOSurfaceGetID(surface);
+			_frameHeader.orientation = orientation;
+			uint64_t surfaceTime = [self timestampNs:sampleBuffer];
+			_frameHeader.timestamp_low = (uint32_t)(surfaceTime & 0xFFFFFFFFu);
+			_frameHeader.timestamp_high = (uint32_t)(surfaceTime >> 32);
+
+			_inflight = CVPixelBufferRetain(pixels);
+			atomic_store(&_busy, 1);
+			dispatch_async(_queue, ^{
+				[self transmitSurface];
+				CVPixelBufferRelease(self->_inflight);
+				self->_inflight = NULL;
+				atomic_store(&self->_busy, 0);
+			});
+			return;
+		}
+	}
 
 	CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
 
@@ -254,6 +304,9 @@
 	_frameHeader.height = outHeight;
 	_frameHeader.stride0 = (uint32_t)outStride0;
 	_frameHeader.stride1 = (uint32_t)outStride1;
+	uint64_t frameTime = [self timestampNs:sampleBuffer];
+	_frameHeader.timestamp_low = (uint32_t)(frameTime & 0xFFFFFFFFu);
+	_frameHeader.timestamp_high = (uint32_t)(frameTime >> 32);
 	_frameHeader.payload = (uint32_t)(size0 + size1);
 	_framePayload = size0 + size1;
 
@@ -262,6 +315,23 @@
 		[self transmitFrame];
 		atomic_store(&self->_busy, 0);
 	});
+}
+
+- (void)transmitSurface
+{
+	if (_fd < 0 && ![self openConnection])
+		return;
+
+	if (![self sendAll:&_frameHeader length:sizeof(_frameHeader)])
+		return;
+
+	uint8_t ack = 0;
+	ssize_t received = recv(_fd, &ack, 1, 0);
+
+	if (received == 1 && ack == 0)
+		atomic_store(&_surfaceMode, 0);
+	else if (received <= 0)
+		[self dropConnection];
 }
 
 - (void)transmitFrame
@@ -346,6 +416,9 @@
 	if (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved)
 		header.flags |= OBS_BROADCAST_AUDIO_PLANAR;
 	header.payload = (uint32_t)length;
+	uint64_t audioTime = [self timestampNs:sampleBuffer];
+	header.timestamp_low = (uint32_t)(audioTime & 0xFFFFFFFFu);
+	header.timestamp_high = (uint32_t)(audioTime >> 32);
 	memcpy(bytes, &header, sizeof(header));
 
 	if (contiguous)

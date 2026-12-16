@@ -16,6 +16,7 @@ target_link_libraries(
     "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,CoreMedia.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,CoreVideo.framework>"
+    "$<LINK_LIBRARY:FRAMEWORK,IOSurface.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,ReplayKit.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,Foundation.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,UIKit.framework>"
@@ -46,6 +47,7 @@ target_link_libraries(
     "$<LINK_LIBRARY:FRAMEWORK,CoreVideo.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,Foundation.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,ImageIO.framework>"
+    "$<LINK_LIBRARY:FRAMEWORK,IOSurface.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,ReplayKit.framework>"
 )
 

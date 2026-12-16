@@ -1,6 +1,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 
+#include <mach/mach_time.h>
+
 #include <util/platform.h>
 
 #include "ios-capture.h"
@@ -67,6 +69,8 @@
 			     error.localizedDescription.UTF8String);
 			error = nil;
 		}
+		[session setPreferredSampleRate:48000 error:nil];
+		[session setPreferredIOBufferDuration:0.01 error:nil];
 		[session setActive:YES error:&error];
 		if (error) {
 			blog(LOG_WARNING, "[ios-capture] audio session activation failed: %s",
@@ -89,7 +93,7 @@
 				 block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
 					 IOSAudioInput *strongSelf = weakSelf;
 					 if (strongSelf)
-						 [strongSelf deliver:buffer];
+						 [strongSelf deliver:buffer when:when];
 				 }];
 
 		[engine prepare];
@@ -105,7 +109,16 @@
 	}
 }
 
-- (void)deliver:(AVAudioPCMBuffer *)buffer
+static uint64_t host_time_to_ns(uint64_t host_time)
+{
+	static mach_timebase_info_data_t timebase;
+	if (!timebase.denom)
+		mach_timebase_info(&timebase);
+
+	return host_time * timebase.numer / timebase.denom;
+}
+
+- (void)deliver:(AVAudioPCMBuffer *)buffer when:(AVAudioTime *)when
 {
 	if (!buffer.floatChannelData || buffer.frameLength == 0)
 		return;
@@ -118,7 +131,16 @@
 	audio.samples_per_sec = rate;
 	audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
 	audio.speakers = channels == 1 ? SPEAKERS_MONO : SPEAKERS_STEREO;
-	audio.timestamp = os_gettime_ns() - util_mul_div64(buffer.frameLength, 1000000000ULL, rate);
+	uint64_t now = os_gettime_ns();
+	uint64_t duration = util_mul_div64(buffer.frameLength, 1000000000ULL, rate);
+	audio.timestamp = now > duration ? now - duration : now;
+
+	if (when && when.isHostTimeValid) {
+		uint64_t captured = host_time_to_ns(when.hostTime);
+		uint64_t difference = captured > now ? captured - now : now - captured;
+		if (difference < 1500000000ULL)
+			audio.timestamp = captured;
+	}
 
 	if (buffer.format.isInterleaved) {
 		return;
