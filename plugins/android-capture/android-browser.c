@@ -192,6 +192,38 @@ static void browser_activate(void *data)
 	obs_data_release(settings);
 }
 
+static void browser_mouse_click(void *data, const struct obs_mouse_event *event, int32_t type, bool mouse_up,
+				uint32_t click_count)
+{
+	struct android_browser *browser = data;
+	android_jni_browser_input(browser->id, 0, event->x, event->y, type, (mouse_up ? 1 : 0) | ((int)click_count << 1),
+				  NULL);
+}
+
+static void browser_mouse_move(void *data, const struct obs_mouse_event *event, bool mouse_leave)
+{
+	struct android_browser *browser = data;
+	android_jni_browser_input(browser->id, 1, event->x, event->y, mouse_leave ? 1 : 0, 0, NULL);
+}
+
+static void browser_mouse_wheel(void *data, const struct obs_mouse_event *event, int x_delta, int y_delta)
+{
+	struct android_browser *browser = data;
+	android_jni_browser_input(browser->id, 2, event->x, event->y, x_delta, y_delta, NULL);
+}
+
+static void browser_key_click(void *data, const struct obs_key_event *event, bool key_up)
+{
+	struct android_browser *browser = data;
+	android_jni_browser_input(browser->id, 3, key_up ? 1 : 0, 0, 0, 0, event->text);
+}
+
+static void browser_focus(void *data, bool focus)
+{
+	struct android_browser *browser = data;
+	android_jni_browser_input(browser->id, 4, focus ? 1 : 0, 0, 0, 0, NULL);
+}
+
 static void browser_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, "url", DEFAULT_URL);
@@ -258,7 +290,7 @@ static obs_properties_t *browser_properties(void *data)
 struct obs_source_info android_browser_info = {
 	.id = "browser_source",
 	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE,
+	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_INTERACTION | OBS_SOURCE_DO_NOT_DUPLICATE,
 	.get_name = browser_name,
 	.create = browser_create,
 	.destroy = browser_destroy,
@@ -266,6 +298,11 @@ struct obs_source_info android_browser_info = {
 	.show = browser_show,
 	.hide = browser_hide,
 	.activate = browser_activate,
+	.mouse_click = browser_mouse_click,
+	.mouse_move = browser_mouse_move,
+	.mouse_wheel = browser_mouse_wheel,
+	.key_click = browser_key_click,
+	.focus = browser_focus,
 	.get_defaults = browser_defaults,
 	.get_properties = browser_properties,
 	.icon_type = OBS_ICON_TYPE_BROWSER,

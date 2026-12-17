@@ -194,6 +194,10 @@ public final class ObsCapture {
         BrowserHost.refresh(id);
     }
 
+    public static void browserInput(long id, int kind, int a, int b, int c, int d, String text) {
+        BrowserHost.input(id, kind, a, b, c, d, text);
+    }
+
     public static void browserVisible(long id, boolean visible) {
         BrowserHost.visible(id, visible);
     }

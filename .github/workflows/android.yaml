@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install tools
+      - name: Install host tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build nasm pkg-config
@@ -122,7 +122,7 @@ jobs:
           }
           EOF
 
-      - name: Build .APK
+      - name: Build libraries and APK
         env:
           QT_ANDROID: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/${{ matrix.qt-dir }}
           QT_HOST_PATH: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/gcc_64
@@ -137,7 +137,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    name: Build Universal .APK
+    name: Universal APK
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -207,3 +207,24 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           archive: false
           if-no-files-found: error
+
+  cleanup:
+    name: Remove build handoff artifacts
+    needs: package
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete project artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --paginate \
+            --jq '.artifacts[] | select(.name | startswith("project-")) | .id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$REPO/actions/artifacts/$id" || true
+            done

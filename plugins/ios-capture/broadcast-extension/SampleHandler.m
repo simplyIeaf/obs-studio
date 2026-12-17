@@ -256,9 +256,9 @@
 	if (orientation == 3)
 		rotation = kRotate180DegreesClockwise;
 	else if (orientation == 6)
-		rotation = kRotate90DegreesClockwise;
-	else if (orientation == 8)
 		rotation = kRotate90DegreesCounterClockwise;
+	else if (orientation == 8)
+		rotation = kRotate90DegreesClockwise;
 
 	BOOL swap = rotation >= 0 && rotation != kRotate180DegreesClockwise;
 	uint32_t outWidth = swap ? height : width;

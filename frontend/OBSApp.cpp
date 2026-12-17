@@ -1449,6 +1449,7 @@ bool OBSApp::OBSInit()
 				dialog->move(frame.topLeft());
 				break;
 			}
+#ifndef __ANDROID__
 			case QEvent::MouseButtonPress: {
 				auto *mouse = static_cast<QMouseEvent *>(event);
 				if (mouse->button() != Qt::LeftButton || !dialog->property("obsMobileDialog").toBool())
@@ -1473,6 +1474,7 @@ bool OBSApp::OBSInit()
 			case QEvent::MouseButtonRelease:
 				dialog->setProperty("obsDragging", false);
 				break;
+#endif
 			default:
 				break;
 			}

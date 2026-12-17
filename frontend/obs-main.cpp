@@ -15,6 +15,7 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ******************************************************************************/
 
+#include <algorithm>
 #include <OBSApp.hpp>
 
 #include <components/VolumeAccessibleInterface.hpp>
@@ -34,6 +35,9 @@
 #endif
 
 #include <QFontDatabase>
+#ifdef __ANDROID__
+#include <QJniObject>
+#endif
 #ifndef OBS_IOS
 #include <QProcess>
 #include <QTimer>
@@ -543,6 +547,10 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 	qputenv("QT_SCALE_FACTOR", QByteArray::number(GetIOSUIScale(), 'f', 3));
 #endif
 
+#ifdef __ANDROID__
+	qputenv("QT_SCALE_FACTOR", QByteArray::number(GetAndroidUIScale(), 'f', 3));
+#endif
+
 	OBSApp program(argc, argv, profilerNameStore.get());
 #ifdef OBS_IOS
 	IOSShowSplash();
@@ -911,6 +919,32 @@ static void set_process_mitigation_policies()
 #ifdef __ANDROID__
 __attribute__((visibility("default")))
 #endif
+#ifdef __ANDROID__
+static double GetAndroidUIScale()
+{
+	QJniObject resources = QJniObject::callStaticObjectMethod("android/content/res/Resources", "getSystem",
+								    "()Landroid/content/res/Resources;");
+	if (!resources.isValid())
+		return 1.0;
+
+	QJniObject metrics =
+		resources.callObjectMethod("getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
+	if (!metrics.isValid())
+		return 1.0;
+
+	double width = metrics.getField<jint>("widthPixels");
+	double height = metrics.getField<jint>("heightPixels");
+	double density = metrics.getField<jfloat>("density");
+	if (density <= 0.0 || width <= 0.0 || height <= 0.0)
+		return 1.0;
+
+	double longEdge = std::max(width, height) / density;
+	double shortEdge = std::min(width, height) / density;
+	double scale = std::min(longEdge / 1100.0, shortEdge / 620.0);
+	return std::min(1.0, std::max(0.5, scale));
+}
+#endif
+
 int main(int argc, char *argv[])
 {
 #ifndef _WIN32

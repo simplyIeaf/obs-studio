@@ -232,9 +232,9 @@ static bool deliver_surface(const struct obs_broadcast_header *header, struct ro
 			if (header->orientation == 3)
 				rotation = kRotate180DegreesClockwise;
 			else if (header->orientation == 6)
-				rotation = kRotate90DegreesClockwise;
-			else if (header->orientation == 8)
 				rotation = kRotate90DegreesCounterClockwise;
+			else if (header->orientation == 8)
+				rotation = kRotate90DegreesClockwise;
 
 			if (rotation < 0) {
 				output_planes(header, format, width, height, plane0, (uint32_t)stride0, plane1,

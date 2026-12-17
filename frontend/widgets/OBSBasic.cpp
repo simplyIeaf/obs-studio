@@ -829,13 +829,32 @@ void OBSBasic::InitBasicConfigDefaults2()
 		config_set_bool(activeConfiguration, "AdvOut", "UseRescale", false);
 		config_set_bool(activeConfiguration, "AdvOut", "RecRescale", false);
 		config_set_bool(activeConfiguration, "AdvOut", "RecUseRescale", false);
+#ifdef OBS_IOS
+		config_set_string(activeConfiguration, "AdvOut", "Encoder", avc_id);
+#else
 		config_set_string(activeConfiguration, "AdvOut", "Encoder", mobile_encoder);
+#endif
 		config_set_string(activeConfiguration, "AdvOut", "RecEncoder", mobile_encoder);
 		config_save_safe(activeConfiguration, "tmp", nullptr);
 
 		config_set_bool(App()->GetUserConfig(), "General", "MobileDefaults3", true);
 		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
 	}
+
+#ifdef OBS_IOS
+	config_set_default_int(activeConfiguration, "Audio", "AudioOffset", 10);
+
+	if (!config_get_bool(App()->GetUserConfig(), "General", "IOSStreamEncoder1")) {
+		const char *stream_encoder = config_get_string(activeConfiguration, "AdvOut", "Encoder");
+		if (stream_encoder && strstr(stream_encoder, "hevc")) {
+			config_set_string(activeConfiguration, "AdvOut", "Encoder",
+					  "com.apple.videotoolbox.videoencoder.ave.avc");
+			config_save_safe(activeConfiguration, "tmp", nullptr);
+		}
+		config_set_bool(App()->GetUserConfig(), "General", "IOSStreamEncoder1", true);
+		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+	}
+#endif
 #endif
 
 #ifdef OBS_IOS

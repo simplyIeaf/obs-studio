@@ -11,8 +11,6 @@ MODULE_EXPORT const char *obs_module_description(void)
 bool obs_module_load(void)
 {
 	obs_register_source(&ios_input_audio_info);
-	obs_register_source(&ios_camera_info);
-	obs_register_source(&ios_browser_info);
 	obs_register_source(&ios_screen_info);
 	obs_register_source(&ios_output_audio_info);
 	ios_compositor_start();

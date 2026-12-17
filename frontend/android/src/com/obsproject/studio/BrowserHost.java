@@ -4,6 +4,8 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.ConsoleMessage;
@@ -67,6 +69,15 @@ final class BrowserHost {
         });
     }
 
+    static void input(long id, int kind, int a, int b, int c, int d, String text) {
+        handler.post(() -> {
+            Page page = pages.get(id);
+            if (page != null) {
+                page.input(kind, a, b, c, d, text);
+            }
+        });
+    }
+
     static void destroy(long id) {
         handler.post(() -> {
             Page page = pages.remove(id);
@@ -84,14 +95,25 @@ final class BrowserHost {
             setClickable(false);
         }
 
+        private boolean injecting;
+
+        boolean inject(MotionEvent event) {
+            injecting = true;
+            try {
+                return super.dispatchTouchEvent(event);
+            } finally {
+                injecting = false;
+            }
+        }
+
         @Override
         public boolean dispatchTouchEvent(MotionEvent event) {
-            return false;
+            return injecting && super.dispatchTouchEvent(event);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            return false;
+            return injecting && super.onTouchEvent(event);
         }
     }
 
@@ -214,6 +236,83 @@ final class BrowserHost {
             loadedUrl = url;
             view.onResume();
             view.loadUrl(url.isEmpty() ? "about:blank" : url);
+        }
+
+        private long downTime;
+        private boolean pressed;
+
+        private void touch(int action, int x, int y) {
+            if (!(view instanceof OffscreenWebView)) {
+                return;
+            }
+
+            long now = SystemClock.uptimeMillis();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downTime = now;
+            }
+            MotionEvent event = MotionEvent.obtain(downTime, now, action, x, y, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            ((OffscreenWebView) view).inject(event);
+            event.recycle();
+        }
+
+        void input(int kind, int a, int b, int c, int d, String text) {
+            if (view == null) {
+                return;
+            }
+
+            switch (kind) {
+            case 0:
+                if (c != 0) {
+                    return;
+                }
+                if ((d & 1) == 0) {
+                    pressed = true;
+                    touch(MotionEvent.ACTION_DOWN, a, b);
+                } else if (pressed) {
+                    pressed = false;
+                    touch(MotionEvent.ACTION_UP, a, b);
+                }
+                break;
+            case 1:
+                if (pressed && c == 0) {
+                    touch(MotionEvent.ACTION_MOVE, a, b);
+                } else if (pressed) {
+                    pressed = false;
+                    touch(MotionEvent.ACTION_CANCEL, a, b);
+                }
+                break;
+            case 2:
+                view.evaluateJavascript("(function(x,y,dx,dy){var t=document.elementFromPoint(x,y)||document.body;"
+                        + "var e=new WheelEvent('wheel',{bubbles:true,cancelable:true,view:window,clientX:x,"
+                        + "clientY:y,deltaX:dx,deltaY:dy,deltaMode:0});"
+                        + "if(t.dispatchEvent(e)){var n=t;while(n&&n!==document.documentElement){"
+                        + "if(n.scrollHeight>n.clientHeight||n.scrollWidth>n.clientWidth){"
+                        + "var s=getComputedStyle(n);if(/(auto|scroll)/.test(s.overflowY+s.overflowX)){"
+                        + "n.scrollBy(dx,dy);return;}}n=n.parentElement;}window.scrollBy(dx,dy);}})("
+                        + a + "," + b + "," + (-c) + "," + (-d) + ");", null);
+                break;
+            case 3:
+                view.evaluateJavascript("(function(k,up){var t=document.activeElement||document.body;"
+                        + "var name=k==='\\b'?'Backspace':(k==='\\r'||k==='\\n'?'Enter':(k==='\\t'?'Tab':"
+                        + "(k==='\\u001b'?'Escape':k)));"
+                        + "var o={bubbles:true,cancelable:true,key:name,view:window};"
+                        + "var edit=t&&(t.isContentEditable||t.tagName==='INPUT'||t.tagName==='TEXTAREA');"
+                        + "if(up){t.dispatchEvent(new KeyboardEvent('keyup',o));return;}"
+                        + "var ok=t.dispatchEvent(new KeyboardEvent('keydown',o));"
+                        + "if(!ok||!k){return;}"
+                        + "if(name==='Backspace'){if(edit){document.execCommand('delete');}}"
+                        + "else if(name==='Enter'){if(edit&&(t.tagName==='TEXTAREA'||t.isContentEditable))"
+                        + "{document.execCommand('insertText',false,'\\n');}"
+                        + "else{t.dispatchEvent(new KeyboardEvent('keypress',o));"
+                        + "if(t.form&&t.form.requestSubmit){t.form.requestSubmit();}}}"
+                        + "else if(name.length===1){t.dispatchEvent(new KeyboardEvent('keypress',o));"
+                        + "if(edit){document.execCommand('insertText',false,k);}}})("
+                        + JSONObject.quote(text == null ? "" : text) + "," + (a != 0 ? "true" : "false") + ");", null);
+                break;
+            default:
+                break;
+            }
         }
 
         void reload() {

@@ -26,3 +26,4 @@ void android_jni_browser_apply(bool create, int64_t id, const char *url, const c
 void android_jni_browser_destroy(int64_t id);
 void android_jni_browser_refresh(int64_t id);
 void android_jni_browser_visible(int64_t id, bool visible);
+void android_jni_browser_input(int64_t id, int kind, int a, int b, int c, int d, const char *text);

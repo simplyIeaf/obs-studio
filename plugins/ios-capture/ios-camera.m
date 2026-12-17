@@ -2,6 +2,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 
 #include <stdio.h>
 
@@ -18,6 +19,8 @@
 @property(nonatomic, assign) int rotation;
 @property(nonatomic, assign) BOOL mirror;
 @property(nonatomic, assign) BOOL stopped;
+@property(nonatomic, strong) dispatch_source_t watchdog;
+@property(nonatomic, strong) NSMutableArray *observers;
 - (instancetype)initWithSource:(obs_source_t *)source;
 - (void)applySettings:(obs_data_t *)settings;
 - (void)restart;
@@ -172,7 +175,65 @@ static NSArray<AVCaptureDevice *> *camera_devices(void)
 		[session commitConfiguration];
 		self.session = session;
 		[session startRunning];
+		[self installRecovery:session];
 	});
+}
+
+- (void)resumeIfNeeded
+{
+	if (self.stopped)
+		return;
+
+	AVCaptureSession *session = self.session;
+	if (!session || session.isRunning)
+		return;
+
+	if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground &&
+	    !session.isMultitaskingCameraAccessEnabled)
+		return;
+
+	[session startRunning];
+}
+
+- (void)installRecovery:(AVCaptureSession *)session
+{
+	if (self.watchdog)
+		return;
+
+	__weak IOSCamera *weak = self;
+	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+	self.observers = [NSMutableArray array];
+
+	void (^resume)(NSNotification *) = ^(NSNotification *note) {
+		IOSCamera *camera = weak;
+		if (!camera)
+			return;
+		dispatch_async(camera.queue, ^{
+			[camera resumeIfNeeded];
+		});
+	};
+
+	[self.observers addObject:[center addObserverForName:AVCaptureSessionInterruptionEndedNotification
+						      object:nil
+						       queue:nil
+						  usingBlock:resume]];
+	[self.observers addObject:[center addObserverForName:AVCaptureSessionRuntimeErrorNotification
+						      object:nil
+						       queue:nil
+						  usingBlock:resume]];
+	[self.observers addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
+						      object:nil
+						       queue:nil
+						  usingBlock:resume]];
+
+	dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
+	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), 2 * NSEC_PER_SEC,
+				  NSEC_PER_SEC / 2);
+	dispatch_source_set_event_handler(timer, ^{
+		[weak resumeIfNeeded];
+	});
+	dispatch_resume(timer);
+	self.watchdog = timer;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)output
@@ -206,6 +267,15 @@ static NSArray<AVCaptureDevice *> *camera_devices(void)
 - (void)shutdown
 {
 	self.stopped = YES;
+
+	if (self.watchdog) {
+		dispatch_source_cancel(self.watchdog);
+		self.watchdog = nil;
+	}
+	for (id observer in self.observers)
+		[NSNotificationCenter.defaultCenter removeObserver:observer];
+	self.observers = nil;
+
 	AVCaptureSession *session = self.session;
 	self.session = nil;
 	if (session) {

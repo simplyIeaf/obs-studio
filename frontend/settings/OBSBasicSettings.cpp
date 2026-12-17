@@ -3711,6 +3711,8 @@ void OBSBasicSettings::SaveAudioSettings()
 	}
 
 	auto UpdateAudioDevice = [this](bool input, QComboBox *combo, const char *name, int index) {
+		if (!WidgetChanged(combo))
+			return;
 		main->ResetAudioDevice(input ? App()->InputAudioSource() : App()->OutputAudioSource(),
 				       QT_TO_UTF8(GetComboData(combo)), Str(name), index);
 	};

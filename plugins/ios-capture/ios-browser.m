@@ -16,7 +16,7 @@
 #define DEFAULT_URL "https://obsproject.com/browser-source"
 #define DEFAULT_CSS "body { background-color: rgba(0, 0, 0, 0); margin: 0px auto; overflow: hidden; }"
 
-@interface IOSBrowser : NSObject
+@interface IOSBrowser : NSObject <WKNavigationDelegate>
 @property(nonatomic, assign) obs_source_t *source;
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) NSTimer *timer;
@@ -37,6 +37,7 @@
 	     fps:(int)fps
 	shutdown:(BOOL)shutdown;
 - (void)refresh;
+- (void)runScript:(NSString *)script;
 - (void)setVisible:(BOOL)visible;
 - (void)destroy;
 @end
@@ -123,6 +124,15 @@ static UIView *host_view(void)
 	config.allowsInlineMediaPlayback = YES;
 	config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
 
+	NSString *visibility =
+		@"(function(){try{Object.defineProperty(document,'hidden',{get:function(){return false;}});"
+		 "Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';}});"
+		 "document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);"
+		 "}catch(e){}})();";
+	[config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:visibility
+								    injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+								 forMainFrameOnly:YES]];
+
 	if (self.css.length) {
 		NSData *data = [NSJSONSerialization dataWithJSONObject:@[self.css] options:0 error:nil];
 		NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[\"\"]";
@@ -144,11 +154,32 @@ static UIView *host_view(void)
 	view.scrollView.backgroundColor = UIColor.clearColor;
 	view.scrollView.scrollEnabled = NO;
 	view.userInteractionEnabled = NO;
+	view.navigationDelegate = self;
 	view.alpha = 1.0;
 	view.layer.zPosition = -1000;
 
 	self.webView = view;
 	[self attach];
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView
+{
+	if (self.dead)
+		return;
+
+	if (webView.URL)
+		[webView reload];
+	else
+		[self load];
+}
+
+- (void)runScript:(NSString *)script
+{
+	run_on_main(^{
+		if (self.dead || !self.webView)
+			return;
+		[self.webView evaluateJavaScript:script completionHandler:nil];
+	});
 }
 
 - (void)attach
@@ -228,6 +259,15 @@ static UIView *host_view(void)
 
 	[self attach];
 
+	if (!self.webView.window)
+		return;
+
+	if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground)
+		return;
+
+	if (!self.webView.URL && self.url.length)
+		[self load];
+
 	self.snapshotPending = YES;
 
 	int width = self.width;
@@ -304,6 +344,92 @@ static UIView *host_view(void)
 }
 
 @end
+
+static NSString *js_string(const char *text)
+{
+	NSString *value = text ? [NSString stringWithUTF8String:text] : @"";
+	if (!value)
+		value = @"";
+	NSData *data = [NSJSONSerialization dataWithJSONObject:@[value] options:0 error:nil];
+	NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[\"\"]";
+	return [NSString stringWithFormat:@"%@[0]", json];
+}
+
+static void browser_mouse_click(void *data, const struct obs_mouse_event *event, int32_t type, bool mouse_up,
+				uint32_t click_count)
+{
+	NSString *script = [NSString
+		stringWithFormat:@"(function(x,y,b,up,c){var t=document.elementFromPoint(x,y)||document.body;"
+				  "var o={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:b,"
+				  "buttons:up?0:(1<<b),detail:c};"
+				  "try{t.dispatchEvent(new PointerEvent(up?'pointerup':'pointerdown',"
+				  "Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));}catch(e){}"
+				  "t.dispatchEvent(new MouseEvent(up?'mouseup':'mousedown',o));"
+				  "if(up){if(b===0){t.dispatchEvent(new MouseEvent('click',o));"
+				  "if(c>1){t.dispatchEvent(new MouseEvent('dblclick',o));}}"
+				  "else if(b===2){t.dispatchEvent(new MouseEvent('contextmenu',o));}}"
+				  "else{if(t.focus){try{t.focus();}catch(e){}}}})(%d,%d,%d,%d,%u);",
+				 event->x, event->y, type == 2 ? 2 : (type == 1 ? 1 : 0), mouse_up ? 1 : 0, click_count];
+	[(__bridge IOSBrowser *)data runScript:script];
+}
+
+static void browser_mouse_move(void *data, const struct obs_mouse_event *event, bool mouse_leave)
+{
+	NSString *script = [NSString
+		stringWithFormat:@"(function(x,y,leave){if(leave){document.body.dispatchEvent(new MouseEvent("
+				  "'mouseleave',{bubbles:false,view:window}));return;}"
+				  "var t=document.elementFromPoint(x,y)||document.body;"
+				  "var o={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y};"
+				  "try{t.dispatchEvent(new PointerEvent('pointermove',"
+				  "Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o)));}catch(e){}"
+				  "t.dispatchEvent(new MouseEvent('mouseover',o));"
+				  "t.dispatchEvent(new MouseEvent('mousemove',o));})(%d,%d,%d);",
+				 event->x, event->y, mouse_leave ? 1 : 0];
+	[(__bridge IOSBrowser *)data runScript:script];
+}
+
+static void browser_mouse_wheel(void *data, const struct obs_mouse_event *event, int x_delta, int y_delta)
+{
+	NSString *script = [NSString
+		stringWithFormat:@"(function(x,y,dx,dy){var t=document.elementFromPoint(x,y)||document.body;"
+				  "var e=new WheelEvent('wheel',{bubbles:true,cancelable:true,view:window,clientX:x,"
+				  "clientY:y,deltaX:dx,deltaY:dy,deltaMode:0});"
+				  "if(t.dispatchEvent(e)){var n=t;while(n&&n!==document.documentElement){"
+				  "if(n.scrollHeight>n.clientHeight||n.scrollWidth>n.clientWidth){var s=getComputedStyle(n);"
+				  "if(/(auto|scroll)/.test(s.overflowY+s.overflowX)){n.scrollBy(dx,dy);return;}}"
+				  "n=n.parentElement;}window.scrollBy(dx,dy);}})(%d,%d,%d,%d);",
+				 event->x, event->y, -x_delta, -y_delta];
+	[(__bridge IOSBrowser *)data runScript:script];
+}
+
+static void browser_key_click(void *data, const struct obs_key_event *event, bool key_up)
+{
+	NSString *text = js_string(event->text);
+	NSString *script = [NSString
+		stringWithFormat:@"(function(k,up){var t=document.activeElement||document.body;"
+				  "var name=k==='\\b'?'Backspace':(k==='\\r'||k==='\\n'?'Enter':(k==='\\t'?'Tab':"
+				  "(k==='\\u001b'?'Escape':k)));"
+				  "var o={bubbles:true,cancelable:true,key:name,view:window};"
+				  "var edit=t&&(t.isContentEditable||t.tagName==='INPUT'||t.tagName==='TEXTAREA');"
+				  "if(up){t.dispatchEvent(new KeyboardEvent('keyup',o));return;}"
+				  "var ok=t.dispatchEvent(new KeyboardEvent('keydown',o));"
+				  "if(!ok||!k){return;}"
+				  "if(name==='Backspace'){if(edit){document.execCommand('delete');}}"
+				  "else if(name==='Enter'){if(edit&&(t.tagName==='TEXTAREA'||t.isContentEditable))"
+				  "{document.execCommand('insertText',false,'\\n');}"
+				  "else{t.dispatchEvent(new KeyboardEvent('keypress',o));"
+				  "if(t.form&&t.form.requestSubmit){t.form.requestSubmit();}}}"
+				  "else if(name.length===1){t.dispatchEvent(new KeyboardEvent('keypress',o));"
+				  "if(edit){document.execCommand('insertText',false,k);}}})(%@,%d);",
+				 text, key_up ? 1 : 0];
+	[(__bridge IOSBrowser *)data runScript:script];
+}
+
+static void browser_focus(void *data, bool focus)
+{
+	NSString *script = focus ? @"window.dispatchEvent(new Event('focus'));" : @"window.dispatchEvent(new Event('blur'));";
+	[(__bridge IOSBrowser *)data runScript:script];
+}
 
 static const char *browser_name(void *unused)
 {
@@ -465,7 +591,7 @@ static obs_properties_t *browser_properties(void *data)
 struct obs_source_info ios_browser_info = {
 	.id = "browser_source",
 	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE,
+	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_INTERACTION | OBS_SOURCE_DO_NOT_DUPLICATE,
 	.get_name = browser_name,
 	.create = browser_create,
 	.destroy = browser_destroy,
@@ -473,6 +599,11 @@ struct obs_source_info ios_browser_info = {
 	.show = browser_show,
 	.hide = browser_hide,
 	.activate = browser_activate,
+	.mouse_click = browser_mouse_click,
+	.mouse_move = browser_mouse_move,
+	.mouse_wheel = browser_mouse_wheel,
+	.key_click = browser_key_click,
+	.focus = browser_focus,
 	.get_defaults = browser_defaults,
 	.get_properties = browser_properties,
 	.icon_type = OBS_ICON_TYPE_BROWSER,

@@ -199,6 +199,29 @@ void android_jni_browser_visible(int64_t id, bool visible)
 	call_browser("browserVisible", id, "(JZ)V", visible, true);
 }
 
+void android_jni_browser_input(int64_t id, int kind, int a, int b, int c, int d, const char *text)
+{
+	bool attached;
+	JNIEnv *env = attach(&attached);
+	if (!env)
+		return;
+
+	jmethodID method =
+		(*env)->GetStaticMethodID(env, capture_class, "browserInput", "(JIIIIILjava/lang/String;)V");
+	if (method) {
+		jstring jtext = (*env)->NewStringUTF(env, text ? text : "");
+		(*env)->CallStaticVoidMethod(env, capture_class, method, (jlong)id, (jint)kind, (jint)a, (jint)b,
+					     (jint)c, (jint)d, jtext);
+		(*env)->DeleteLocalRef(env, jtext);
+	}
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+
+	detach(attached);
+}
+
 JNIEXPORT void JNICALL Java_com_obsproject_studio_ObsCapture_nativeBrowserFrame(JNIEnv *env, jclass cls, jlong id,
 										jobject buffer, jint width, jint height)
 {

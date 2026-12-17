@@ -6,6 +6,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <android/native_window.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
@@ -53,6 +54,8 @@ struct android_encoder {
 	GLuint vao;
 	GLuint vbo;
 	GLuint sampler;
+	GLuint srgb_texture;
+	bool srgb;
 	volatile bool armed;
 	volatile bool failed;
 	volatile uint64_t first_us;
@@ -296,11 +299,31 @@ static const char *const vertex_source = "#version 300 es\n"
 static const char *const fragment_source = "#version 300 es\n"
 					   "precision mediump float;\n"
 					   "uniform sampler2D image;\n"
+					   "uniform float srgb;\n"
 					   "in vec2 coordinate;\n"
 					   "out vec4 color;\n"
 					   "void main() {\n"
-					   "  color = vec4(texture(image, coordinate).rgb, 1.0);\n"
+					   "  vec3 c = texture(image, coordinate).rgb;\n"
+					   "  if (srgb > 0.5)\n"
+					   "    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));\n"
+					   "  color = vec4(c, 1.0);\n"
 					   "}\n";
+
+static bool texture_is_srgb(GLuint texture)
+{
+	GLint format = 0;
+
+	while (glGetError() != GL_NO_ERROR)
+		;
+
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+	if (glGetError() != GL_NO_ERROR)
+		format = 0;
+	glBindTexture(GL_TEXTURE_2D, 0);
+
+	return format == GL_SRGB8_ALPHA8;
+}
 
 static GLuint compile_shader(GLenum type, const char *source)
 {
@@ -500,6 +523,13 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 		glUseProgram(enc->program);
 		glBindVertexArray(enc->vao);
 		glActiveTexture(GL_TEXTURE0);
+		if (enc->srgb_texture != source) {
+			enc->srgb = texture_is_srgb(source);
+			enc->srgb_texture = source;
+			blog(LOG_INFO, "[android-encoder] compositor texture is %s",
+			     enc->srgb ? "sRGB (encoding in shader)" : "plain RGBA");
+		}
+		glUniform1f(glGetUniformLocation(enc->program, "srgb"), enc->srgb ? 1.0f : 0.0f);
 		glBindTexture(GL_TEXTURE_2D, source);
 		glBindSampler(0, enc->sampler);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
