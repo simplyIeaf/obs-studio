@@ -496,6 +496,32 @@ QAccessibleInterface *accessibleFactory(const QString &classname, QObject *objec
 }
 
 static const char *run_program_init = "run_program_init";
+#ifdef __ANDROID__
+static double GetAndroidUIScale()
+{
+	QJniObject resources = QJniObject::callStaticObjectMethod("android/content/res/Resources", "getSystem",
+								    "()Landroid/content/res/Resources;");
+	if (!resources.isValid())
+		return 1.0;
+
+	QJniObject metrics =
+		resources.callObjectMethod("getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
+	if (!metrics.isValid())
+		return 1.0;
+
+	double width = metrics.getField<jint>("widthPixels");
+	double height = metrics.getField<jint>("heightPixels");
+	double density = metrics.getField<jfloat>("density");
+	if (density <= 0.0 || width <= 0.0 || height <= 0.0)
+		return 1.0;
+
+	double longEdge = std::max(width, height) / density;
+	double shortEdge = std::min(width, height) / density;
+	double scale = std::min(longEdge / 1100.0, shortEdge / 620.0);
+	return std::min(1.0, std::max(0.5, scale));
+}
+#endif
+
 static int run_program(fstream &logFile, int argc, char *argv[])
 {
 	int ret = -1;
@@ -918,31 +944,6 @@ static void set_process_mitigation_policies()
 
 #ifdef __ANDROID__
 __attribute__((visibility("default")))
-#endif
-#ifdef __ANDROID__
-static double GetAndroidUIScale()
-{
-	QJniObject resources = QJniObject::callStaticObjectMethod("android/content/res/Resources", "getSystem",
-								    "()Landroid/content/res/Resources;");
-	if (!resources.isValid())
-		return 1.0;
-
-	QJniObject metrics =
-		resources.callObjectMethod("getDisplayMetrics", "()Landroid/util/DisplayMetrics;");
-	if (!metrics.isValid())
-		return 1.0;
-
-	double width = metrics.getField<jint>("widthPixels");
-	double height = metrics.getField<jint>("heightPixels");
-	double density = metrics.getField<jfloat>("density");
-	if (density <= 0.0 || width <= 0.0 || height <= 0.0)
-		return 1.0;
-
-	double longEdge = std::max(width, height) / density;
-	double shortEdge = std::min(width, height) / density;
-	double scale = std::min(longEdge / 1100.0, shortEdge / 620.0);
-	return std::min(1.0, std::max(0.5, scale));
-}
 #endif
 
 int main(int argc, char *argv[])

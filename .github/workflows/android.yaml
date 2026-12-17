@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install host tools
+      - name: Install tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build nasm pkg-config
@@ -50,7 +50,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Android SDK and NDK
+      - name: Install Android tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-35" "build-tools;35.0.0"
@@ -122,7 +122,7 @@ jobs:
           }
           EOF
 
-      - name: Build libraries and APK
+      - name: Build .APK
         env:
           QT_ANDROID: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/${{ matrix.qt-dir }}
           QT_HOST_PATH: ${{ runner.temp }}/qt/Qt/${{ env.QT_VERSION }}/gcc_64
@@ -137,7 +137,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    name: Universal APK
+    name: Build Universal .APK
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -209,7 +209,7 @@ jobs:
           if-no-files-found: error
 
   cleanup:
-    name: Remove build handoff artifacts
+    name: Delete project artifacts
     needs: package
     if: always()
     runs-on: ubuntu-24.04
@@ -217,7 +217,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Delete project artifacts
+      - name: Delete
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
