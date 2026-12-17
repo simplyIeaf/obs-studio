@@ -100,6 +100,11 @@ void OBSBasic::IconActivated(QSystemTrayIcon::ActivationReason reason)
 
 void OBSBasic::SysTrayNotify(const QString &text, QSystemTrayIcon::MessageIcon n)
 {
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	UNUSED_PARAMETER(text);
+	UNUSED_PARAMETER(n);
+	return;
+#endif
 	if (trayIcon && trayIcon->isVisible() && QSystemTrayIcon::supportsMessages()) {
 		QSystemTrayIcon::MessageIcon icon = QSystemTrayIcon::MessageIcon(n);
 		trayIcon->showMessage("OBS Studio", text, icon, 10000);

@@ -3,12 +3,14 @@
 #include <media/NdkImageReader.h>
 #include <util/darray.h>
 #include <util/platform.h>
+#include <util/util_uint64.h>
 #include <util/threading.h>
 
 static pthread_mutex_t frame_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t reader_mutex = PTHREAD_MUTEX_INITIALIZER;
 static DARRAY(obs_source_t *) screen_sources;
 static AImageReader *reader;
+static uint64_t last_frame_ns;
 
 static void on_image(void *context, AImageReader *image_reader)
 {
@@ -17,6 +19,17 @@ static void on_image(void *context, AImageReader *image_reader)
 
 	if (AImageReader_acquireLatestImage(image_reader, &image) != AMEDIA_OK || !image)
 		return;
+
+	struct obs_video_info info;
+	uint64_t now = os_gettime_ns();
+	if (obs_get_video_info(&info) && info.fps_num && info.fps_den) {
+		uint64_t interval = util_mul_div64(info.fps_den, 1000000000ULL, info.fps_num);
+		if (last_frame_ns && now - last_frame_ns < interval - interval / 8) {
+			AImage_delete(image);
+			return;
+		}
+	}
+	last_frame_ns = now;
 
 	int32_t width = 0;
 	int32_t height = 0;
@@ -63,8 +76,9 @@ ANativeWindow *android_screen_resize(int width, int height)
 
 	pthread_mutex_lock(&reader_mutex);
 	destroy_reader();
+	last_frame_ns = 0;
 
-	if (AImageReader_newWithUsage(width, height, AIMAGE_FORMAT_RGBA_8888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 4,
+	if (AImageReader_newWithUsage(width, height, AIMAGE_FORMAT_RGBA_8888, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 3,
 				      &reader) == AMEDIA_OK) {
 		AImageReader_ImageListener listener = {.context = NULL, .onImageAvailable = on_image};
 		AImageReader_setImageListener(reader, &listener);

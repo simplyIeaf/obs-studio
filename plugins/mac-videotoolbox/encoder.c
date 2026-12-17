@@ -1508,14 +1508,23 @@ static void vt_defaults(obs_data_t *settings, void *data)
 			obs_data_set_default_string(settings, "rate_control", "CBR");
 		}
 	}
+#if TARGET_OS_IPHONE
+	obs_data_set_default_string(settings, "rate_control", "CBR");
+	obs_data_set_default_int(settings, "bitrate", 5000);
+#else
 	obs_data_set_default_int(settings, "bitrate", 6000);
+#endif
 	obs_data_set_default_int(settings, "quality", 60);
 	obs_data_set_default_bool(settings, "limit_bitrate", false);
 	obs_data_set_default_int(settings, "max_bitrate", 6000);
 	obs_data_set_default_double(settings, "max_bitrate_window", 1.5f);
 	obs_data_set_default_int(settings, "keyint_sec", 2);
+#if TARGET_OS_IPHONE
+	obs_data_set_default_string(settings, "profile", "main");
+#else
 	obs_data_set_default_string(settings, "profile",
 				    type_data->codec_type == kCMVideoCodecType_H264 ? "high" : "main");
+#endif
 	obs_data_set_default_int(settings, "codec_type", kCMVideoCodecType_AppleProRes422);
 #if TARGET_OS_IPHONE
 	obs_data_set_default_bool(settings, "bframes", false);

@@ -276,6 +276,11 @@ private:
 
 	void OnFirstLoad();
 
+public:
+	void ApplyAudioOffset();
+
+private:
+
 	void GetFPSCommon(uint32_t &num, uint32_t &den) const;
 	void GetFPSInteger(uint32_t &num, uint32_t &den) const;
 	void GetFPSFraction(uint32_t &num, uint32_t &den) const;
@@ -1620,6 +1625,9 @@ private:
 	QScopedPointer<QThread> introCheckThread;
 
 	void TimedCheckForUpdates();
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	void CheckMobileRelease();
+#endif
 	void CheckForUpdates(bool manualUpdate);
 
 	void MacBranchesFetched(const QString &branch, bool manualUpdate);

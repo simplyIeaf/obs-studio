@@ -30,7 +30,7 @@ public class KeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(
-                new NotificationChannel(CHANNEL, "Recording and streaming", NotificationManager.IMPORTANCE_LOW));
+                new NotificationChannel(CHANNEL, "Recording and streaming", NotificationManager.IMPORTANCE_MIN));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ObsActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
@@ -39,6 +39,8 @@ public class KeepAliveService extends Service {
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setContentIntent(open)
                 .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setShowWhen(false)
                 .build();
 
         if (Build.VERSION.SDK_INT >= 34) {

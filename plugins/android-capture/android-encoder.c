@@ -57,6 +57,8 @@ struct android_encoder {
 	volatile bool failed;
 	volatile uint64_t first_us;
 	volatile uint64_t last_output_us;
+	volatile uint64_t last_encode_ns;
+	bool swap_nonblocking;
 	uint64_t frame_us;
 	int64_t last_pts;
 	DARRAY(uint8_t) header;
@@ -455,6 +457,10 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 		return false;
 	}
 
+	const uint64_t encode_ns = enc->last_encode_ns;
+	if (encode_ns && os_gettime_ns() - encode_ns > 400000000ULL)
+		return false;
+
 	const uint64_t timestamp_us = timestamp_ns / 1000;
 	const uint64_t reference = enc->last_output_us ? enc->last_output_us : enc->first_us;
 	const uint64_t allowed = enc->last_output_us ? enc->frame_us * 12 : 1000000;
@@ -474,6 +480,11 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 
 	bool ok = eglMakeCurrent(enc->display, enc->surface, enc->surface, enc->context);
 	if (ok) {
+		if (!enc->swap_nonblocking) {
+			eglSwapInterval(enc->display, 0);
+			enc->swap_nonblocking = true;
+		}
+
 		if (fence) {
 			glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
 			glDeleteSync(fence);
@@ -781,6 +792,7 @@ static bool encoder_encode(void *data, struct encoder_frame *frame, struct encod
 
 	if (frame && enc->surface_mode) {
 		enc->armed = true;
+		enc->last_encode_ns = os_gettime_ns();
 	} else if (frame) {
 		uint64_t time_us =
 			util_mul_div64(frame->pts, (uint64_t)packet->timebase_num * 1000000, packet->timebase_den);
@@ -824,9 +836,9 @@ static void encoder_video_info(void *data, struct video_scale_info *info)
 static void encoder_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, "rate_control", "CBR");
-	obs_data_set_default_int(settings, "bitrate", 6000);
+	obs_data_set_default_int(settings, "bitrate", 5000);
 	obs_data_set_default_int(settings, "keyint_sec", 2);
-	obs_data_set_default_string(settings, "profile", "high");
+	obs_data_set_default_string(settings, "profile", "main");
 }
 
 static obs_properties_t *encoder_properties(bool hevc)

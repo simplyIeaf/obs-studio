@@ -125,13 +125,6 @@ public class StartupActivity extends Activity {
             return;
         }
 
-        if (Build.VERSION.SDK_INT >= 33 && !permissionsAsked
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            permissionsAsked = true;
-            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQUEST_PERMISSIONS);
-            return;
-        }
-
         launched = true;
         status.setText("Preparing files");
         final android.content.Context context = getApplicationContext();

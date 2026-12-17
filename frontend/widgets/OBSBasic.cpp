@@ -803,28 +803,37 @@ void OBSBasic::InitBasicConfigDefaults2()
 #if defined(__ANDROID__) || defined(OBS_IOS)
 	config_set_default_string(activeConfiguration, "SimpleOutput", "RecQuality", "HQ");
 
-	if (!config_get_bool(App()->GetUserConfig(), "General", "MobileRecordingTuned2")) {
-		uint32_t base_cx = 1920;
-		uint32_t base_cy = 1080;
-		config_set_uint(activeConfiguration, "Video", "BaseCX", base_cx);
-		config_set_uint(activeConfiguration, "Video", "BaseCY", base_cy);
-		uint32_t out_cx = base_cx;
-		uint32_t out_cy = base_cy;
-		int step = 0;
-		while (((out_cx * out_cy) > (1280 * 720)) && scaled_vals[step] > 0.0) {
-			double scale = scaled_vals[step++];
-			out_cx = uint32_t(double(base_cx) / scale);
-			out_cy = uint32_t(double(base_cy) / scale);
-		}
+	if (!config_get_bool(App()->GetUserConfig(), "General", "MobileDefaults3")) {
+#ifdef OBS_IOS
+		const uint32_t mobile_cx = 1920;
+		const uint32_t mobile_cy = 1080;
+		const char *hevc_id = "com.apple.videotoolbox.videoencoder.ave.hevc";
+		const char *avc_id = "com.apple.videotoolbox.videoencoder.ave.avc";
+#else
+		const uint32_t mobile_cx = 1280;
+		const uint32_t mobile_cy = 720;
+		const char *hevc_id = "android_mediacodec_hevc";
+		const char *avc_id = "android_mediacodec_h264";
+#endif
+		const char *mobile_encoder = EncoderAvailable(hevc_id) ? hevc_id : avc_id;
 
-		config_set_uint(activeConfiguration, "Video", "OutputCX", out_cx);
-		config_set_uint(activeConfiguration, "Video", "OutputCY", out_cy);
-		config_set_string(activeConfiguration, "Video", "FPSCommon", "60");
+		config_set_uint(activeConfiguration, "Video", "BaseCX", mobile_cx);
+		config_set_uint(activeConfiguration, "Video", "BaseCY", mobile_cy);
+		config_set_uint(activeConfiguration, "Video", "OutputCX", mobile_cx);
+		config_set_uint(activeConfiguration, "Video", "OutputCY", mobile_cy);
 		config_set_uint(activeConfiguration, "Video", "FPSType", 0);
-		config_set_string(activeConfiguration, "SimpleOutput", "RecQuality", "HQ");
+		config_set_string(activeConfiguration, "Video", "FPSCommon", "60");
+
+		config_set_string(activeConfiguration, "Output", "Mode", "Advanced");
+		config_set_bool(activeConfiguration, "AdvOut", "Rescale", false);
+		config_set_bool(activeConfiguration, "AdvOut", "UseRescale", false);
+		config_set_bool(activeConfiguration, "AdvOut", "RecRescale", false);
+		config_set_bool(activeConfiguration, "AdvOut", "RecUseRescale", false);
+		config_set_string(activeConfiguration, "AdvOut", "Encoder", mobile_encoder);
+		config_set_string(activeConfiguration, "AdvOut", "RecEncoder", mobile_encoder);
 		config_save_safe(activeConfiguration, "tmp", nullptr);
 
-		config_set_bool(App()->GetUserConfig(), "General", "MobileRecordingTuned2", true);
+		config_set_bool(App()->GetUserConfig(), "General", "MobileDefaults3", true);
 		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
 	}
 #endif
@@ -1318,6 +1327,8 @@ void OBSBasic::OBSInit()
 
 void OBSBasic::OnFirstLoad()
 {
+	ApplyAudioOffset();
+
 	OnEvent(OBS_FRONTEND_EVENT_FINISHED_LOADING);
 
 #ifdef WHATSNEW_ENABLED

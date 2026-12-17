@@ -31,7 +31,7 @@ public class CaptureService extends Service {
 
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(
-                new NotificationChannel(CHANNEL, "Capture", NotificationManager.IMPORTANCE_LOW));
+                new NotificationChannel(CHANNEL, "Capture", NotificationManager.IMPORTANCE_MIN));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, ObsActivity.class),
                 PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
@@ -40,6 +40,8 @@ public class CaptureService extends Service {
                 .setSmallIcon(android.R.drawable.presence_video_online)
                 .setContentIntent(open)
                 .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setShowWhen(false)
                 .build();
 
         int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;

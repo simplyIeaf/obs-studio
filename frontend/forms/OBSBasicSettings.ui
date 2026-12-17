@@ -6045,6 +6045,32 @@
                      </item>
                     </widget>
                    </item>
+                   <item row="2" column="0">
+                    <widget class="QLabel" name="audioOffsetLabel">
+                     <property name="text">
+                      <string>Basic.Settings.Audio.AudioOffset</string>
+                     </property>
+                     <property name="buddy">
+                      <cstring>audioOffset</cstring>
+                     </property>
+                    </widget>
+                   </item>
+                   <item row="2" column="1">
+                    <widget class="QSpinBox" name="audioOffset">
+                     <property name="suffix">
+                      <string notr="true"> ms</string>
+                     </property>
+                     <property name="minimum">
+                      <number>-950</number>
+                     </property>
+                     <property name="maximum">
+                      <number>20000</number>
+                     </property>
+                     <property name="singleStep">
+                      <number>10</number>
+                     </property>
+                    </widget>
+                   </item>
                   </layout>
                  </widget>
                 </item>

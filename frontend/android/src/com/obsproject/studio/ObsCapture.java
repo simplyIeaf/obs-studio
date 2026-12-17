@@ -43,6 +43,8 @@ public final class ObsCapture {
 
     private static native Surface nativeCreateSurface(int width, int height);
 
+    private static native int nativeCaptureLimit();
+
     static native void nativeBrowserFrame(long id, ByteBuffer buffer, int width, int height);
 
     private static native void nativePermissionGranted(boolean camera);
@@ -247,6 +249,15 @@ public final class ObsCapture {
         return result;
     }
 
+    private static int[] captureSize(DisplayMetrics current) {
+        int limit = nativeCaptureLimit();
+        int longEdge = Math.max(current.widthPixels, current.heightPixels);
+        float scale = limit > 0 && longEdge > limit ? (float) limit / longEdge : 1f;
+        int w = Math.max(2, Math.round(current.widthPixels * scale) & ~1);
+        int h = Math.max(2, Math.round(current.heightPixels * scale) & ~1);
+        return new int[] {w, h};
+    }
+
     private static void apply() {
         if (!videoWanted && !audioWanted) {
             release();
@@ -282,8 +293,9 @@ public final class ObsCapture {
 
     private static void startDisplay() {
         DisplayMetrics current = metrics();
-        width = current.widthPixels & ~1;
-        height = current.heightPixels & ~1;
+        int[] size = captureSize(current);
+        width = size[0];
+        height = size[1];
 
         Surface surface = nativeCreateSurface(width, height);
         if (surface == null) {
@@ -306,7 +318,8 @@ public final class ObsCapture {
         }
 
         DisplayMetrics current = metrics();
-        if ((current.widthPixels & ~1) == width && (current.heightPixels & ~1) == height) {
+        int[] size = captureSize(current);
+        if (size[0] == width && size[1] == height) {
             return;
         }
 

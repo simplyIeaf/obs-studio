@@ -202,9 +202,32 @@ void OBSBasic::RefreshSources(OBSScene scene)
 	SaveProject();
 }
 
+void OBSBasic::ApplyAudioOffset()
+{
+	if (!Config())
+		return;
+
+	int64_t offset = config_get_int(Config(), "Audio", "AudioOffset") * 1000000LL;
+
+	auto apply = [](void *param, obs_source_t *source) {
+		if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)
+			obs_source_set_sync_offset(source, *static_cast<int64_t *>(param));
+		return true;
+	};
+
+	obs_enum_sources(apply, &offset);
+}
+
 void OBSBasic::SourceCreated(void *data, calldata_t *params)
 {
 	OBSSource source = (obs_source_t *)calldata_ptr(params, "source");
+
+	OBSBasic *window = static_cast<OBSBasic *>(data);
+	if ((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) && window->Config()) {
+		int64_t offset = config_get_int(window->Config(), "Audio", "AudioOffset");
+		if (offset)
+			obs_source_set_sync_offset(source, offset * 1000000LL);
+	}
 
 	if (obs_scene_from_source(source) != NULL) {
 		QMetaObject::invokeMethod(static_cast<OBSBasic *>(data), &OBSBasic::AddScene, WaitConnection(), source);

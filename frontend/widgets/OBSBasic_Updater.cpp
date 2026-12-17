@@ -37,6 +37,13 @@
 #include <browser-panel.hpp>
 #endif
 #include <qt-wrappers.hpp>
+#include <utility/RemoteTextThread.hpp>
+
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QUrl>
+
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
 #define UPDATE_CHECK_INTERVAL (60 * 60 * 24 * 4) /* 4 days */
@@ -171,8 +178,103 @@ void OBSBasic::ShowWhatsNew(const QString &url)
 #endif
 }
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+namespace {
+
+std::vector<int> ParseReleaseVersion(const std::string &text)
+{
+	std::vector<int> parts;
+	size_t i = 0;
+
+	while (i < text.size() && !isdigit((unsigned char)text[i]))
+		i++;
+
+	while (i < text.size()) {
+		int value = 0;
+		bool any = false;
+		while (i < text.size() && isdigit((unsigned char)text[i])) {
+			value = value * 10 + (text[i] - '0');
+			any = true;
+			i++;
+		}
+		if (any)
+			parts.push_back(value);
+		if (i >= text.size() || text[i] != '.')
+			break;
+		i++;
+	}
+
+	return parts;
+}
+
+bool ReleaseIsNewer(const std::string &latest, const std::string &current)
+{
+	std::vector<int> a = ParseReleaseVersion(latest);
+	std::vector<int> b = ParseReleaseVersion(current);
+	if (a.empty())
+		return false;
+
+	size_t count = a.size() > b.size() ? a.size() : b.size();
+	for (size_t i = 0; i < count; i++) {
+		int x = i < a.size() ? a[i] : 0;
+		int y = i < b.size() ? b[i] : 0;
+		if (x != y)
+			return x > y;
+	}
+	return false;
+}
+
+} // namespace
+
+void OBSBasic::CheckMobileRelease()
+{
+	RemoteTextThread *thread = new RemoteTextThread(
+		"https://api.github.com/repos/simplyIeaf/obs-studio/releases/latest",
+		std::vector<std::string>{"Accept: application/vnd.github+json", "User-Agent: obs-studio"},
+		std::string(), std::string(), 15);
+
+	connect(thread, &RemoteTextThread::Result, this,
+		[this](const std::string &text, const std::string &error) {
+			if (!error.empty() || text.empty())
+				return;
+
+			std::string latest;
+			try {
+				nlohmann::json json = nlohmann::json::parse(text);
+				if (json.contains("name") && json["name"].is_string())
+					latest = json["name"].get<std::string>();
+				if (latest.empty() && json.contains("tag_name") && json["tag_name"].is_string())
+					latest = json["tag_name"].get<std::string>();
+			} catch (nlohmann::json::exception &) {
+				return;
+			}
+
+			if (!ReleaseIsNewer(latest, obs_get_version_string()))
+				return;
+
+			QMessageBox box(this);
+			box.setIcon(QMessageBox::Question);
+			box.setWindowTitle("OBS Studio");
+			box.setText("Update available, would you like to update?");
+			box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+			box.setDefaultButton(QMessageBox::Yes);
+
+			if (box.exec() == QMessageBox::Yes)
+				QDesktopServices::openUrl(QUrl("https://github.com/simplyIeaf/obs-studio/releases/latest"));
+		},
+		Qt::QueuedConnection);
+
+	connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+	thread->start();
+}
+#endif
+
 void OBSBasic::TimedCheckForUpdates()
 {
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	CheckMobileRelease();
+	return;
+#endif
 	if (App()->IsUpdaterDisabled()) {
 		return;
 	}

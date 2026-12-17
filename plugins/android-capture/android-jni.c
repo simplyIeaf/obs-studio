@@ -261,6 +261,22 @@ JNIEXPORT jobject JNICALL Java_com_obsproject_studio_ObsCapture_nativeCreateSurf
 	return window ? ANativeWindow_toSurface(env, window) : NULL;
 }
 
+JNIEXPORT jint JNICALL Java_com_obsproject_studio_ObsCapture_nativeCaptureLimit(JNIEnv *env, jclass cls)
+{
+	UNUSED_PARAMETER(env);
+	UNUSED_PARAMETER(cls);
+	struct obs_video_info info;
+	if (!obs_get_video_info(&info))
+		return 1280;
+
+	uint32_t edge = info.base_width > info.base_height ? info.base_width : info.base_height;
+	if (edge < 960)
+		edge = 960;
+	if (edge > 1920)
+		edge = 1920;
+	return (jint)edge;
+}
+
 JNIEXPORT void JNICALL Java_com_obsproject_studio_ObsCapture_nativeAudio(JNIEnv *env, jclass cls, jobject buffer,
 									 jint frames, jint sample_rate)
 {

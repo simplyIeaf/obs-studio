@@ -522,6 +522,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->advRBSecMax,          SCROLL_CHANGED, OUTPUTS_CHANGED);
 	HookWidget(ui->advRBMegsMax,         SCROLL_CHANGED, OUTPUTS_CHANGED);
 	HookWidget(ui->channelSetup,         COMBO_CHANGED,  AUDIO_RESTART);
+	HookWidget(ui->audioOffset,          SCROLL_CHANGED, AUDIO_CHANGED);
 	HookWidget(ui->sampleRate,           COMBO_CHANGED,  AUDIO_RESTART);
 	HookWidget(ui->meterDecayRate,       COMBO_CHANGED,  AUDIO_CHANGED);
 	HookWidget(ui->peakMeterType,        COMBO_CHANGED,  AUDIO_CHANGED);
@@ -2506,6 +2507,8 @@ void OBSBasicSettings::LoadAudioSettings()
 
 	loading = true;
 
+	ui->audioOffset->setValue((int)config_get_int(main->Config(), "Audio", "AudioOffset"));
+
 	const char *str;
 	if (sampleRate == 48000) {
 		str = "48 kHz";
@@ -3649,6 +3652,11 @@ void OBSBasicSettings::SaveAudioSettings()
 
 	if (WidgetChanged(ui->channelSetup)) {
 		config_set_string(main->Config(), "Audio", "ChannelSetup", channelSetup);
+	}
+
+	if (WidgetChanged(ui->audioOffset)) {
+		config_set_int(main->Config(), "Audio", "AudioOffset", ui->audioOffset->value());
+		main->ApplyAudioOffset();
 	}
 
 	if (WidgetChanged(ui->meterDecayRate)) {
