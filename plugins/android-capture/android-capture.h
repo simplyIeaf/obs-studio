@@ -7,6 +7,7 @@
 
 void android_output_audio_data(const void *data, uint32_t frames, uint32_t sample_rate);
 
+void android_jni_register_keepalive(void);
 void android_jni_video_start(void);
 void android_jni_video_stop(void);
 void android_jni_audio_start(void);

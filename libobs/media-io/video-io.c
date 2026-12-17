@@ -115,6 +115,9 @@ static inline bool scale_video_output(struct video_input *input, struct video_da
 {
 	bool success = true;
 
+	if (!data->data[0])
+		return true;
+
 	if (input->scaler) {
 		struct video_frame *frame;
 
@@ -590,6 +593,20 @@ void video_output_attach_surface(video_t *video, void *surface, void (*release)(
 	cfi->release = release;
 
 	pthread_mutex_unlock(&video->data_mutex);
+}
+
+size_t video_output_get_input_count(video_t *video)
+{
+	if (!video)
+		return 0;
+
+	video = get_root(video);
+
+	pthread_mutex_lock(&video->input_mutex);
+	size_t count = video->inputs.num;
+	pthread_mutex_unlock(&video->input_mutex);
+
+	return count;
 }
 
 void video_output_unlock_frame(video_t *video)

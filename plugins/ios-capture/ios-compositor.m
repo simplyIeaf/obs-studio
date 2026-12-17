@@ -1411,7 +1411,7 @@ static void *compositor_main(void *unused)
 	while (compositor_running) {
 		if (!obs_get_external_video_mode()) {
 			active = false;
-			os_sleep_ms(10);
+			os_sleep_ms(50);
 			continue;
 		}
 

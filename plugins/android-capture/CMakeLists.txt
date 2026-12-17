@@ -8,6 +8,6 @@ target_sources(
   PRIVATE android-audio.c android-browser.c android-camera.c android-capture.c android-capture.h android-encoder.c android-jni.c android-screen.c
 )
 
-target_link_libraries(android-capture PRIVATE OBS::libobs aaudio android camera2ndk log mediandk)
+target_link_libraries(android-capture PRIVATE OBS::libobs EGL GLESv3 aaudio android camera2ndk log mediandk)
 
 set_target_properties_obs(android-capture PROPERTIES FOLDER plugins PREFIX "")

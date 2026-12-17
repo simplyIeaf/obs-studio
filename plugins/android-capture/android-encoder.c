@@ -3,12 +3,18 @@
 #include <errno.h>
 #include <string.h>
 
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+#include <android/native_window.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 #include <util/darray.h>
+#include <util/platform.h>
 
 #define COLOR_I420 19
 #define COLOR_NV12 21
+#define COLOR_SURFACE 0x7F000789
 
 #define BITRATE_VBR 1
 #define BITRATE_CBR 2
@@ -30,9 +36,29 @@
 #define MIME_AVC "video/avc"
 #define MIME_HEVC "video/hevc"
 
+typedef EGLBoolean (*present_time_fn)(EGLDisplay, EGLSurface, EGLnsecsANDROID);
+
 struct android_encoder {
 	obs_encoder_t *encoder;
 	AMediaCodec *codec;
+	bool surface_mode;
+	video_t *video;
+	ANativeWindow *window;
+	EGLDisplay display;
+	EGLConfig egl_config;
+	EGLContext context;
+	EGLSurface surface;
+	present_time_fn present_time;
+	GLuint program;
+	GLuint vao;
+	GLuint vbo;
+	GLuint sampler;
+	volatile bool armed;
+	volatile bool failed;
+	volatile uint64_t first_us;
+	volatile uint64_t last_output_us;
+	uint64_t frame_us;
+	int64_t last_pts;
 	DARRAY(uint8_t) header;
 	DARRAY(uint8_t) packet;
 	int color_format;
@@ -56,6 +82,8 @@ struct encoder_config {
 	int color_format;
 	int color_standard;
 	int color_range;
+	bool surface;
+	ANativeWindow *window;
 };
 
 static bool codec_is_hardware(AMediaCodec *codec)
@@ -103,7 +131,7 @@ static int select_level(const struct encoder_config *config)
 	return 0x10000;
 }
 
-static AMediaCodec *start_codec(const struct encoder_config *config, int tier)
+static AMediaCodec *start_codec(struct encoder_config *config, int tier)
 {
 	AMediaCodec *codec = AMediaCodec_createEncoderByType(config->mime);
 	if (!codec)
@@ -118,7 +146,7 @@ static AMediaCodec *start_codec(const struct encoder_config *config, int tier)
 	AMediaFormat_setString(format, "mime", config->mime);
 	AMediaFormat_setInt32(format, "width", config->width);
 	AMediaFormat_setInt32(format, "height", config->height);
-	AMediaFormat_setInt32(format, "color-format", config->color_format);
+	AMediaFormat_setInt32(format, "color-format", config->surface ? COLOR_SURFACE : config->color_format);
 	AMediaFormat_setInt32(format, "bitrate", config->bitrate);
 	AMediaFormat_setInt32(format, "frame-rate", rounded_fps(config));
 	AMediaFormat_setInt32(format, "i-frame-interval", config->keyint);
@@ -143,8 +171,16 @@ static AMediaCodec *start_codec(const struct encoder_config *config, int tier)
 		AMediaCodec_configure(codec, format, NULL, NULL, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
 	AMediaFormat_delete(format);
 
+	if (status == AMEDIA_OK && config->surface)
+		status = AMediaCodec_createInputSurface(codec, &config->window);
+
 	if (status == AMEDIA_OK)
 		status = AMediaCodec_start(codec);
+
+	if (status != AMEDIA_OK && config->window) {
+		ANativeWindow_release(config->window);
+		config->window = NULL;
+	}
 
 	if (status != AMEDIA_OK) {
 		AMediaCodec_delete(codec);
@@ -152,6 +188,21 @@ static AMediaCodec *start_codec(const struct encoder_config *config, int tier)
 	}
 
 	return codec;
+}
+
+static AMediaCodec *open_surface_codec(struct encoder_config *config)
+{
+	config->surface = true;
+	config->color_format = COLOR_NV12;
+
+	for (int tier = 0; tier < 3; tier++) {
+		AMediaCodec *codec = start_codec(config, tier);
+		if (codec)
+			return codec;
+	}
+
+	config->surface = false;
+	return NULL;
 }
 
 static AMediaCodec *open_codec(struct encoder_config *config)
@@ -232,14 +283,249 @@ static void read_layout(struct android_encoder *enc)
 	AMediaFormat_delete(format);
 }
 
+static const char *const vertex_source = "#version 300 es\n"
+					 "layout(location = 0) in vec2 position;\n"
+					 "out vec2 coordinate;\n"
+					 "void main() {\n"
+					 "  gl_Position = vec4(position, 0.0, 1.0);\n"
+					 "  coordinate = vec2(position.x * 0.5 + 0.5, 0.5 - position.y * 0.5);\n"
+					 "}\n";
+
+static const char *const fragment_source = "#version 300 es\n"
+					   "precision mediump float;\n"
+					   "uniform sampler2D image;\n"
+					   "in vec2 coordinate;\n"
+					   "out vec4 color;\n"
+					   "void main() {\n"
+					   "  color = vec4(texture(image, coordinate).rgb, 1.0);\n"
+					   "}\n";
+
+static GLuint compile_shader(GLenum type, const char *source)
+{
+	GLuint shader = glCreateShader(type);
+	glShaderSource(shader, 1, &source, NULL);
+	glCompileShader(shader);
+
+	GLint status = 0;
+	glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+	if (!status) {
+		glDeleteShader(shader);
+		return 0;
+	}
+
+	return shader;
+}
+
+static bool create_gl_objects(struct android_encoder *enc)
+{
+	static const GLfloat quad[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+
+	GLuint vertex = compile_shader(GL_VERTEX_SHADER, vertex_source);
+	GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
+	if (!vertex || !fragment) {
+		if (vertex)
+			glDeleteShader(vertex);
+		if (fragment)
+			glDeleteShader(fragment);
+		return false;
+	}
+
+	enc->program = glCreateProgram();
+	glAttachShader(enc->program, vertex);
+	glAttachShader(enc->program, fragment);
+	glLinkProgram(enc->program);
+	glDeleteShader(vertex);
+	glDeleteShader(fragment);
+
+	GLint status = 0;
+	glGetProgramiv(enc->program, GL_LINK_STATUS, &status);
+	if (!status)
+		return false;
+
+	glGenVertexArrays(1, &enc->vao);
+	glBindVertexArray(enc->vao);
+	glGenBuffers(1, &enc->vbo);
+	glBindBuffer(GL_ARRAY_BUFFER, enc->vbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
+
+	glGenSamplers(1, &enc->sampler);
+	glSamplerParameteri(enc->sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glSamplerParameteri(enc->sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glSamplerParameteri(enc->sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glSamplerParameteri(enc->sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+	glUseProgram(enc->program);
+	glUniform1i(glGetUniformLocation(enc->program, "image"), 0);
+
+	return glGetError() == GL_NO_ERROR;
+}
+
+static bool open_egl_surface(struct android_encoder *enc)
+{
+	static const EGLint config_attributes[] = {EGL_RENDERABLE_TYPE,
+						   EGL_OPENGL_ES3_BIT_KHR,
+						   EGL_SURFACE_TYPE,
+						   EGL_WINDOW_BIT,
+						   EGL_RED_SIZE,
+						   8,
+						   EGL_GREEN_SIZE,
+						   8,
+						   EGL_BLUE_SIZE,
+						   8,
+						   EGL_RECORDABLE_ANDROID,
+						   1,
+						   EGL_NONE};
+
+	enc->display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+	if (enc->display == EGL_NO_DISPLAY || !eglInitialize(enc->display, NULL, NULL))
+		return false;
+
+	EGLint count = 0;
+	if (!eglChooseConfig(enc->display, config_attributes, &enc->egl_config, 1, &count) || count < 1)
+		return false;
+
+	enc->surface = eglCreateWindowSurface(enc->display, enc->egl_config, (EGLNativeWindowType)enc->window, NULL);
+	if (enc->surface == EGL_NO_SURFACE)
+		return false;
+
+	enc->present_time = (present_time_fn)eglGetProcAddress("eglPresentationTimeANDROID");
+	return enc->present_time != NULL;
+}
+
+static bool ensure_gl_context(struct android_encoder *enc)
+{
+	if (enc->context != EGL_NO_CONTEXT)
+		return true;
+
+	static const EGLint context_attributes[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE};
+
+	EGLDisplay previous_display = eglGetCurrentDisplay();
+	EGLContext previous_context = eglGetCurrentContext();
+	EGLSurface previous_draw = eglGetCurrentSurface(EGL_DRAW);
+	EGLSurface previous_read = eglGetCurrentSurface(EGL_READ);
+
+	if (previous_context == EGL_NO_CONTEXT)
+		return false;
+
+	enc->context = eglCreateContext(enc->display, enc->egl_config, previous_context, context_attributes);
+	if (enc->context == EGL_NO_CONTEXT)
+		return false;
+
+	bool ok = eglMakeCurrent(enc->display, enc->surface, enc->surface, enc->context);
+	if (ok) {
+		eglSwapInterval(enc->display, 0);
+		ok = create_gl_objects(enc);
+	}
+
+	eglMakeCurrent(previous_display, previous_draw, previous_read, previous_context);
+
+	if (!ok) {
+		eglDestroyContext(enc->display, enc->context);
+		enc->context = EGL_NO_CONTEXT;
+	}
+
+	return ok;
+}
+
+static bool sink_active(void *param)
+{
+	struct android_encoder *enc = param;
+	return obs_encoder_active(enc->encoder);
+}
+
+static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32_t height, uint64_t timestamp_ns)
+{
+	UNUSED_PARAMETER(width);
+	UNUSED_PARAMETER(height);
+
+	struct android_encoder *enc = param;
+
+	if (!enc->armed || enc->failed || !texture)
+		return false;
+
+	void *object = gs_texture_get_obj(texture);
+	if (!object)
+		return false;
+
+	if (!ensure_gl_context(enc)) {
+		blog(LOG_ERROR, "[android-capture] Could not set up the GPU path for the hardware encoder");
+		enc->failed = true;
+		return false;
+	}
+
+	const uint64_t timestamp_us = timestamp_ns / 1000;
+	const uint64_t reference = enc->last_output_us ? enc->last_output_us : enc->first_us;
+	const uint64_t allowed = enc->last_output_us ? enc->frame_us * 12 : 1000000;
+
+	if (reference && timestamp_us > reference + allowed)
+		return false;
+
+	const GLuint source = *(GLuint *)object;
+
+	EGLDisplay previous_display = eglGetCurrentDisplay();
+	EGLContext previous_context = eglGetCurrentContext();
+	EGLSurface previous_draw = eglGetCurrentSurface(EGL_DRAW);
+	EGLSurface previous_read = eglGetCurrentSurface(EGL_READ);
+
+	GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	glFlush();
+
+	bool ok = eglMakeCurrent(enc->display, enc->surface, enc->surface, enc->context);
+	if (ok) {
+		if (fence) {
+			glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+			glDeleteSync(fence);
+		}
+
+		if (!enc->first_us)
+			enc->first_us = timestamp_ns / 1000;
+
+		glViewport(0, 0, enc->width, enc->height);
+		glDisable(GL_BLEND);
+		glDisable(GL_DEPTH_TEST);
+		glDisable(GL_SCISSOR_TEST);
+		glUseProgram(enc->program);
+		glBindVertexArray(enc->vao);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, source);
+		glBindSampler(0, enc->sampler);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		glBindTexture(GL_TEXTURE_2D, 0);
+
+		enc->present_time(enc->display, enc->surface, (EGLnsecsANDROID)timestamp_ns);
+		ok = eglSwapBuffers(enc->display, enc->surface);
+
+		eglMakeCurrent(previous_display, previous_draw, previous_read, previous_context);
+	} else if (fence) {
+		glDeleteSync(fence);
+	}
+
+	return ok;
+}
+
 static void encoder_destroy(void *data)
 {
 	struct android_encoder *enc = data;
+
+	if (enc->surface_mode && enc->video)
+		obs_remove_texture_sink(enc->video, sink_draw, enc);
+
+	if (enc->display != EGL_NO_DISPLAY) {
+		if (enc->context != EGL_NO_CONTEXT)
+			eglDestroyContext(enc->display, enc->context);
+		if (enc->surface != EGL_NO_SURFACE)
+			eglDestroySurface(enc->display, enc->surface);
+	}
 
 	if (enc->codec) {
 		AMediaCodec_stop(enc->codec);
 		AMediaCodec_delete(enc->codec);
 	}
+
+	if (enc->window)
+		ANativeWindow_release(enc->window);
 
 	da_free(enc->header);
 	da_free(enc->packet);
@@ -280,7 +566,42 @@ static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const 
 	enc->encoder = encoder;
 	enc->width = config.width;
 	enc->height = config.height;
-	enc->codec = open_codec(&config);
+	enc->display = EGL_NO_DISPLAY;
+	enc->context = EGL_NO_CONTEXT;
+	enc->surface = EGL_NO_SURFACE;
+
+	const bool surface_capable = obs_encoder_get_frame_rate_divisor(encoder) == 1 &&
+				     voi->format == VIDEO_FORMAT_NV12 && voi->colorspace != VIDEO_CS_2100_PQ &&
+				     voi->colorspace != VIDEO_CS_2100_HLG;
+
+	if (surface_capable) {
+		enc->codec = open_surface_codec(&config);
+		if (enc->codec) {
+			enc->window = config.window;
+			config.window = NULL;
+			enc->video = obs_encoder_video(encoder);
+
+			if (open_egl_surface(enc)) {
+				enc->surface_mode = true;
+			} else {
+				blog(LOG_WARNING,
+				     "[android-capture] GPU surface input is unavailable, using buffer input");
+				if (enc->surface != EGL_NO_SURFACE)
+					eglDestroySurface(enc->display, enc->surface);
+				enc->surface = EGL_NO_SURFACE;
+				ANativeWindow_release(enc->window);
+				enc->window = NULL;
+				AMediaCodec_stop(enc->codec);
+				AMediaCodec_delete(enc->codec);
+				enc->codec = NULL;
+			}
+		}
+	}
+
+	if (!enc->codec) {
+		config.surface = false;
+		enc->codec = open_codec(&config);
+	}
 
 	if (!enc->codec) {
 		blog(LOG_ERROR, "[android-capture] Failed to start the %s encoder at %dx%d", mime, config.width,
@@ -291,18 +612,25 @@ static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const 
 	}
 
 	enc->color_format = config.color_format;
-	read_layout(enc);
+	if (!enc->surface_mode)
+		read_layout(enc);
 
 	const int64_t frame_us = (int64_t)config.fps_den * 1000000 / (config.fps_num ? config.fps_num : 30);
+	enc->frame_us = (uint64_t)frame_us;
 	enc->output_timeout_us = frame_us / 2;
 	if (enc->output_timeout_us < OUTPUT_TIMEOUT_MIN_US)
 		enc->output_timeout_us = OUTPUT_TIMEOUT_MIN_US;
 	if (enc->output_timeout_us > OUTPUT_TIMEOUT_MAX_US)
 		enc->output_timeout_us = OUTPUT_TIMEOUT_MAX_US;
 
-	blog(LOG_INFO, "[android-capture] %s encoder started: %dx%d, %d kbps, %s, keyframe every %d s", mime,
+	blog(LOG_INFO, "[android-capture] %s encoder started: %dx%d, %d kbps, %s, keyframe every %d s, %s input", mime,
 	     config.width, config.height, config.bitrate / 1000,
-	     config.bitrate_mode == BITRATE_VBR ? "VBR" : "CBR", config.keyint);
+	     config.bitrate_mode == BITRATE_VBR ? "VBR" : "CBR", config.keyint,
+	     enc->surface_mode ? "GPU surface" : "buffer");
+
+	if (enc->surface_mode)
+		obs_add_texture_sink(enc->video, sink_active, sink_draw, enc);
+
 	return enc;
 }
 
@@ -425,7 +753,17 @@ static bool read_packet(struct android_encoder *enc, struct encoder_packet *pack
 		packet->data = enc->packet.array;
 		packet->size = enc->packet.num;
 		packet->type = OBS_ENCODER_VIDEO;
-		packet->pts = (info.presentationTimeUs * packet->timebase_den + unit / 2) / unit;
+		if (enc->surface_mode) {
+			enc->last_output_us = (uint64_t)info.presentationTimeUs;
+			int64_t elapsed = info.presentationTimeUs - (int64_t)enc->first_us;
+			int64_t pts = elapsed > 0 ? (elapsed * packet->timebase_den + unit / 2) / unit : 0;
+			if (pts <= enc->last_pts && enc->last_pts > 0)
+				pts = enc->last_pts + 1;
+			enc->last_pts = pts;
+			packet->pts = pts;
+		} else {
+			packet->pts = (info.presentationTimeUs * packet->timebase_den + unit / 2) / unit;
+		}
 		packet->dts = packet->pts;
 		packet->keyframe = (info.flags & FLAG_KEY_FRAME) != 0;
 		*received = true;
@@ -438,7 +776,12 @@ static bool encoder_encode(void *data, struct encoder_frame *frame, struct encod
 	struct android_encoder *enc = data;
 	*received = false;
 
-	if (frame) {
+	if (enc->failed)
+		return false;
+
+	if (frame && enc->surface_mode) {
+		enc->armed = true;
+	} else if (frame) {
 		uint64_t time_us =
 			util_mul_div64(frame->pts, (uint64_t)packet->timebase_num * 1000000, packet->timebase_den);
 		if (!queue_frame(enc, frame, time_us))
@@ -475,7 +818,7 @@ static bool encoder_extra_data(void *data, uint8_t **extra_data, size_t *size)
 static void encoder_video_info(void *data, struct video_scale_info *info)
 {
 	struct android_encoder *enc = data;
-	info->format = enc->color_format == COLOR_I420 ? VIDEO_FORMAT_I420 : VIDEO_FORMAT_NV12;
+	info->format = (!enc->surface_mode && enc->color_format == COLOR_I420) ? VIDEO_FORMAT_I420 : VIDEO_FORMAT_NV12;
 }
 
 static void encoder_defaults(obs_data_t *settings)

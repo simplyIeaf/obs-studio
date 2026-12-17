@@ -332,8 +332,18 @@ struct obs_task_info {
 	void *param;
 };
 
+struct obs_texture_sink {
+	obs_texture_sink_active_t active;
+	obs_texture_sink_draw_t draw;
+	void *param;
+};
+
 struct obs_core_video_mix {
 	struct obs_view *view;
+
+	pthread_mutex_t sink_mutex;
+	DARRAY(struct obs_texture_sink) sinks;
+	bool sink_exclusive;
 
 	void *zerocopy;
 	void *zerocopy_buffer;

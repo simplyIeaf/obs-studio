@@ -24,6 +24,10 @@
 #include "media-io/format-conversion.h"
 #include "media-io/video-frame.h"
 
+#ifdef __ANDROID__
+#include "obs-android.h"
+#endif
+
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -101,6 +105,11 @@ static inline void render_displays(void)
 
 	if (!obs->data.valid)
 		return;
+
+#ifdef __ANDROID__
+	if (obs_android_surfaces_paused())
+		return;
+#endif
 
 	gs_enter_context(obs->video.graphics);
 
@@ -543,9 +552,40 @@ end:
 	profile_end(output_gpu_encoders_name);
 }
 
+static inline void render_texture_sinks(struct obs_core_video_mix *video, gs_texture_t *texture, bool raw_active)
+{
+	video->sink_exclusive = false;
+
+	if (!raw_active || !video->sinks.num)
+		return;
+
+	const uint32_t width = gs_texture_get_width(texture);
+	const uint32_t height = gs_texture_get_height(texture);
+	size_t active = 0;
+
+	pthread_mutex_lock(&video->sink_mutex);
+
+	for (size_t i = 0; i < video->sinks.num; i++) {
+		struct obs_texture_sink *sink = &video->sinks.array[i];
+
+		if (!sink->active(sink->param))
+			continue;
+
+		active++;
+		sink->draw(sink->param, texture, width, height, obs->video.video_time);
+	}
+
+	pthread_mutex_unlock(&video->sink_mutex);
+
+	if (active)
+		video->sink_exclusive = active == video_output_get_input_count(video->video);
+}
+
 static inline void render_video(struct obs_core_video_mix *video, bool raw_active, const bool gpu_active,
 				int cur_texture)
 {
+	video->sink_exclusive = false;
+
 	gs_begin_scene();
 
 	gs_enable_depth_test(false);
@@ -567,11 +607,16 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
 #endif
 		}
 
-		bool convert = true;
+		if (!gpu_active)
+			render_texture_sinks(video, output_texture, raw_active);
+		else
+			video->sink_exclusive = false;
+
+		bool convert = !video->sink_exclusive;
 #ifdef __APPLE__
 		if (video->zerocopy && raw_active && !gpu_active) {
 			video->zerocopy_buffer = gs_zerocopy_acquire(video->zerocopy);
-			convert = video->zerocopy_buffer != NULL;
+			convert = convert && video->zerocopy_buffer != NULL;
 		}
 #endif
 
@@ -583,7 +628,7 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
 			output_gpu_encoders(video, raw_active);
 		}
 
-		if (raw_active && !video->zerocopy) {
+		if (raw_active && !video->zerocopy && !video->sink_exclusive) {
 			stage_output_texture(video, cur_texture, convert_textures, output_texture, copy_surfaces,
 					     channel_count);
 		}
@@ -925,6 +970,21 @@ static inline void output_video_surface(struct obs_core_video_mix *video, struct
 }
 #endif
 
+static uint8_t sink_frame_token;
+
+static inline void output_video_sink(struct obs_core_video_mix *video, uint64_t timestamp, int count)
+{
+	struct video_frame cache_frame;
+	uint8_t *data[MAX_AV_PLANES] = {0};
+	uint32_t linesize[MAX_AV_PLANES] = {0};
+
+	if (!video_output_lock_frame(video->video, &cache_frame, count, timestamp))
+		return;
+
+	video_output_attach_surface(video->video, &sink_frame_token, NULL, data, linesize);
+	video_output_unlock_frame(video->video);
+}
+
 static inline void output_frame(struct obs_core_video_mix *video)
 {
 	const bool raw_active = video->raw_was_active;
@@ -954,7 +1014,7 @@ static inline void output_frame(struct obs_core_video_mix *video)
 		zerocopy_finish(video, &zerocopy);
 	} else
 #endif
-		if (raw_active) {
+		if (raw_active && !video->sink_exclusive) {
 		profile_start(output_frame_download_frame_name);
 		frame_ready = download_frame(video, prev_texture, &frame);
 		profile_end(output_frame_download_frame_name);
@@ -984,7 +1044,16 @@ static inline void output_frame(struct obs_core_video_mix *video)
 			CFRelease(zerocopy.buffer);
 	} else
 #endif
-		if (raw_active && frame_ready) {
+		if (raw_active && video->sink_exclusive) {
+		if (video->vframe_info_buffer.size >= sizeof(struct obs_vframe_info)) {
+			struct obs_vframe_info vframe_info;
+			deque_pop_front(&video->vframe_info_buffer, &vframe_info, sizeof(vframe_info));
+
+			profile_start(output_frame_output_video_data_name);
+			output_video_sink(video, vframe_info.timestamp, vframe_info.count);
+			profile_end(output_frame_output_video_data_name);
+		}
+	} else if (raw_active && frame_ready) {
 		struct obs_vframe_info vframe_info;
 		deque_pop_front(&video->vframe_info_buffer, &vframe_info, sizeof(vframe_info));
 

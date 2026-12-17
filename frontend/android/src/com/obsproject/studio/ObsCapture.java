@@ -11,7 +11,10 @@ import android.media.AudioFormat;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.projection.MediaProjection;
+import android.net.Uri;
 import android.os.Handler;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -110,6 +113,44 @@ public final class ObsCapture {
             audioWanted = false;
             apply();
         });
+    }
+
+    public static void keepAlive(boolean active) {
+        handler.post(() -> {
+            try {
+                Intent intent = new Intent(context, KeepAliveService.class);
+                if (active) {
+                    context.startForegroundService(intent);
+                    requestBatteryExemption();
+                } else {
+                    context.stopService(intent);
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not change the keep-alive service", error);
+            }
+        });
+    }
+
+    private static void requestBatteryExemption() {
+        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        if (power == null || power.isIgnoringBatteryOptimizations(context.getPackageName())) {
+            return;
+        }
+
+        android.content.SharedPreferences preferences = context.getSharedPreferences("keepalive", Context.MODE_PRIVATE);
+        if (preferences.getBoolean("battery_asked", false)) {
+            return;
+        }
+        preferences.edit().putBoolean("battery_asked", true).apply();
+
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + context.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not ask for the battery exemption", error);
+        }
     }
 
     public static void requestAccess() {
@@ -278,13 +319,16 @@ public final class ObsCapture {
             return;
         }
 
-        audioThread.running = false;
+        AudioThread stopping = audioThread;
+        audioThread = null;
+        stopping.running = false;
+        stopping.halt();
+        stopping.interrupt();
         try {
-            audioThread.join();
+            stopping.join(1500);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
-        audioThread = null;
     }
 
     private static void release() {
@@ -307,9 +351,22 @@ public final class ObsCapture {
     private static final class AudioThread extends Thread {
         private final MediaProjection source;
         volatile boolean running = true;
+        private volatile AudioRecord active;
 
         AudioThread(MediaProjection source) {
             this.source = source;
+        }
+
+        void halt() {
+            AudioRecord record = active;
+            if (record == null) {
+                return;
+            }
+            try {
+                record.stop();
+            } catch (IllegalStateException error) {
+                Log.w(TAG, "Audio capture was already stopped", error);
+            }
         }
 
         @Override
@@ -332,6 +389,7 @@ public final class ObsCapture {
                         .setAudioPlaybackCaptureConfig(config)
                         .build();
                 record.startRecording();
+                active = record;
             } catch (SecurityException | UnsupportedOperationException | IllegalStateException error) {
                 Log.e(TAG, "Failed to capture device audio", error);
                 return;
@@ -347,7 +405,12 @@ public final class ObsCapture {
                 nativeAudio(buffer, bytes / 8, SAMPLE_RATE);
             }
 
-            record.stop();
+            active = null;
+            try {
+                record.stop();
+            } catch (IllegalStateException error) {
+                Log.w(TAG, "Audio capture was already stopped", error);
+            }
             record.release();
         }
     }

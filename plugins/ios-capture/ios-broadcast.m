@@ -55,19 +55,74 @@ static bool read_all(int fd, void *data, size_t length)
 	return true;
 }
 
-static uint64_t resolve_timestamp(const struct obs_broadcast_header *header, uint64_t offset_ns)
+#define SYNC_DELAY_MIN_NS 100000000ULL
+#define SYNC_DELAY_MAX_NS 400000000ULL
+#define SYNC_DELAY_MARGIN_NS 50000000ULL
+#define SYNC_DECAY_WINDOW_NS 30000000000ULL
+
+static pthread_mutex_t sync_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t sync_delay_ns = SYNC_DELAY_MIN_NS;
+static uint64_t sync_window_start_ns;
+static uint64_t sync_window_max_ns;
+
+static uint64_t sync_delay(void)
+{
+	pthread_mutex_lock(&sync_mutex);
+	uint64_t delay = sync_delay_ns;
+	pthread_mutex_unlock(&sync_mutex);
+	return delay;
+}
+
+static void sync_observe_latency(uint64_t latency)
+{
+	uint64_t now = os_gettime_ns();
+
+	pthread_mutex_lock(&sync_mutex);
+
+	if (!sync_window_start_ns)
+		sync_window_start_ns = now;
+
+	if (latency > sync_window_max_ns)
+		sync_window_max_ns = latency;
+
+	if (latency + SYNC_DELAY_MARGIN_NS / 2 > sync_delay_ns) {
+		uint64_t target = latency + SYNC_DELAY_MARGIN_NS;
+		sync_delay_ns = target > SYNC_DELAY_MAX_NS ? SYNC_DELAY_MAX_NS : target;
+		sync_window_start_ns = now;
+		sync_window_max_ns = latency;
+	} else if (now - sync_window_start_ns > SYNC_DECAY_WINDOW_NS) {
+		uint64_t target = sync_window_max_ns + SYNC_DELAY_MARGIN_NS + SYNC_DELAY_MARGIN_NS / 2;
+		if (target < SYNC_DELAY_MIN_NS)
+			target = SYNC_DELAY_MIN_NS;
+		if (target < sync_delay_ns)
+			sync_delay_ns = target;
+		sync_window_start_ns = now;
+		sync_window_max_ns = 0;
+	}
+
+	pthread_mutex_unlock(&sync_mutex);
+}
+
+static uint64_t resolve_timestamp(const struct obs_broadcast_header *header, uint64_t offset_ns, bool audio)
 {
 	uint64_t now = os_gettime_ns();
 	uint64_t sent = ((uint64_t)header->timestamp_high << 32) | header->timestamp_low;
+	uint64_t timestamp;
 
-	if (!sent)
-		return now > offset_ns ? now - offset_ns : now;
+	if (!sent) {
+		timestamp = now > offset_ns ? now - offset_ns : now;
+	} else {
+		uint64_t difference = sent > now ? sent - now : now - sent;
+		if (difference > 1500000000ULL) {
+			timestamp = now > offset_ns ? now - offset_ns : now;
+		} else {
+			timestamp = sent;
+			if (audio && now > sent)
+				sync_observe_latency(now - sent);
+		}
+	}
 
-	uint64_t difference = sent > now ? sent - now : now - sent;
-	if (difference > 1500000000ULL)
-		return now > offset_ns ? now - offset_ns : now;
-
-	return sent;
+	return timestamp + sync_delay();
 }
 
 struct rotate_buffer {
@@ -93,7 +148,7 @@ static void output_planes(const struct obs_broadcast_header *header, uint32_t fo
 	frame.height = height;
 	frame.format = format;
 	frame.full_range = full_range;
-	frame.timestamp = resolve_timestamp(header, 0);
+	frame.timestamp = resolve_timestamp(header, 0, false);
 	frame.data[0] = plane0;
 	frame.linesize[0] = stride0;
 
@@ -235,7 +290,8 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 	audio.frames = frames;
 	audio.samples_per_sec = header->sample_rate;
 	audio.speakers = channels == 1 ? SPEAKERS_MONO : SPEAKERS_STEREO;
-	audio.timestamp = resolve_timestamp(header, util_mul_div64(frames, 1000000000ULL, header->sample_rate));
+	audio.timestamp =
+		resolve_timestamp(header, util_mul_div64(frames, 1000000000ULL, header->sample_rate), true);
 
 	if (is_float && header->bits == 32) {
 		audio.format = planar ? AUDIO_FORMAT_FLOAT_PLANAR : AUDIO_FORMAT_FLOAT;

@@ -303,3 +303,17 @@ bool obs_android_surfaces_paused(void)
 {
 	return surfaces_paused;
 }
+
+static void (*volatile keepalive_callback)(bool active);
+
+void obs_android_set_keepalive_callback(void (*callback)(bool active))
+{
+	keepalive_callback = callback;
+}
+
+void obs_android_keepalive(bool active)
+{
+	void (*callback)(bool) = keepalive_callback;
+	if (callback)
+		callback(active);
+}

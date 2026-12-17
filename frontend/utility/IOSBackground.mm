@@ -16,6 +16,8 @@ AVAudioEngine *keepAliveEngine = nil;
 AVAudioPlayerNode *keepAlivePlayer = nil;
 id resignObserver = nil;
 id activeObserver = nil;
+dispatch_source_t watchdog = nil;
+int idleTicks = 0;
 } // namespace
 
 bool IOSBackground::GPUSupported()
@@ -79,6 +81,52 @@ static void stopKeepAlive()
     keepAliveEngine = nil;
 }
 
+static void stopWatchdog()
+{
+    if (!watchdog)
+        return;
+
+    dispatch_source_cancel(watchdog);
+    watchdog = nil;
+    idleTicks = 0;
+}
+
+static void finishBackground()
+{
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        live = false;
+    }
+
+    stopWatchdog();
+    obs_set_external_video_mode(false);
+    stopKeepAlive();
+}
+
+static void startWatchdog()
+{
+    if (watchdog)
+        return;
+
+    idleTicks = 0;
+    watchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC,
+                              NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(watchdog, ^{
+        video_t *video = obs_get_video();
+        if (video && video_output_active(video)) {
+            idleTicks = 0;
+            return;
+        }
+
+        if (++idleTicks >= 4) {
+            blog(LOG_INFO, "[ios-background] no active outputs, releasing background resources");
+            finishBackground();
+        }
+    });
+    dispatch_resume(watchdog);
+}
+
 static void enterCompositor(const char *reason)
 {
     if (!isLive() || obs_get_external_video_mode() || obs_external_video_pending())
@@ -129,6 +177,7 @@ void IOSBackground::Begin()
     dispatch_async(dispatch_get_main_queue(), ^{
         installObservers();
         startKeepAlive();
+        startWatchdog();
 
         if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive)
             enterCompositor("app is already in the background");
@@ -143,6 +192,7 @@ void IOSBackground::End()
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        stopWatchdog();
         obs_set_external_video_mode(false);
         stopKeepAlive();
     });

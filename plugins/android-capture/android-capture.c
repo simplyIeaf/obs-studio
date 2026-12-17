@@ -24,5 +24,6 @@ bool obs_module_load(void)
 	obs_register_source(&android_camera_info);
 	obs_register_source(&android_browser_info);
 	android_encoders_register();
+	android_jni_register_keepalive();
 	return true;
 }

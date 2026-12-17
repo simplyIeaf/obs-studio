@@ -8189,13 +8189,6 @@
                        </property>
                       </widget>
                      </item>
-                     <item>
-                      <widget class="QCheckBox" name="zeroCopyVideo">
-                       <property name="text">
-                        <string>Basic.Settings.Advanced.ZeroCopyVideo</string>
-                       </property>
-                      </widget>
-                     </item>
                     </layout>
                    </item>
                    <item row="6" column="0">

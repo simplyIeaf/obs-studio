@@ -72,6 +72,8 @@ struct vt_encoder {
 	VTCompressionSessionRef session;
 	CMSimpleQueueRef queue;
 	bool hw_enc;
+	uint64_t last_recreate_ns;
+	bool force_keyframe;
 	DARRAY(uint8_t) packet_data;
 	DARRAY(uint8_t) extra_data;
 };
@@ -410,6 +412,8 @@ void sample_encoded_callback(void *data, void *source, OSStatus status, VTEncode
 
 	if (status != noErr) {
 		log_osstatus(LOG_ERROR, NULL, "encoder callback", status);
+		if (source)
+			CFRelease((CVPixelBufferRef)source);
 		return;
 	}
 
@@ -497,6 +501,13 @@ static inline CFDictionaryRef create_pixbuf_spec(struct vt_encoder *enc)
 	CFRelease(IOSurfaceProperties);
 
 	return pixbuf_spec;
+}
+
+static OSStatus abort_session(VTCompressionSessionRef s, OSStatus code)
+{
+	VTCompressionSessionInvalidate(s);
+	CFRelease(s);
+	return code;
 }
 
 static OSStatus create_encoder(struct vt_encoder *enc)
@@ -592,13 +603,13 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 		CFRelease(session_properties);
 
 		if (code != noErr) {
-			return code;
+			return abort_session(s, code);
 		}
 
 		code = session_set_bitrate(s, enc->rate_control, enc->bitrate, enc->quality, enc->limit_bitrate,
 					   enc->rc_max_bitrate, enc->rc_max_bitrate_window);
 		if (code != noErr) {
-			return code;
+			return abort_session(s, code);
 		}
 
 #if !TARGET_OS_IPHONE
@@ -629,12 +640,12 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 
 	code = session_set_colorspace(s, enc->colorspace);
 	if (code != noErr) {
-		return code;
+		return abort_session(s, code);
 	}
 
 	code = VTCompressionSessionPrepareToEncodeFrames(s);
 	if (code != noErr) {
-		return code;
+		return abort_session(s, code);
 	}
 
 	enc->session = s;
@@ -1148,6 +1159,37 @@ fail:
 	return false;
 }
 
+static void vt_drop_session(struct vt_encoder *enc)
+{
+	if (enc->session) {
+		VTCompressionSessionInvalidate(enc->session);
+		CFRelease(enc->session);
+		enc->session = NULL;
+	}
+}
+
+static bool vt_session_available(struct vt_encoder *enc)
+{
+	if (enc->session)
+		return true;
+
+	uint64_t now = os_gettime_ns();
+	if (enc->last_recreate_ns && now - enc->last_recreate_ns < 250000000ULL)
+		return false;
+
+	enc->last_recreate_ns = now;
+
+	OSStatus code = create_encoder(enc);
+	if (code != noErr) {
+		log_osstatus(LOG_WARNING, enc, "recreating the VideoToolbox session", code);
+		return false;
+	}
+
+	VT_BLOG(LOG_INFO, "VideoToolbox session recreated");
+	enc->force_keyframe = true;
+	return true;
+}
+
 static bool vt_encode(void *data, struct encoder_frame *frame, struct encoder_packet *packet, bool *received_packet)
 {
 	struct vt_encoder *enc = data;
@@ -1159,6 +1201,9 @@ static bool vt_encode(void *data, struct encoder_frame *frame, struct encoder_pa
 	CMTime pts = CMTimeMake(frame->pts, enc->fps_num);
 
 	CVPixelBufferRef pixbuf = NULL;
+
+	if (!vt_session_available(enc))
+		return true;
 
 	if (frame->surface) {
 		CVPixelBufferRef surface = (CVPixelBufferRef)frame->surface;
@@ -1203,10 +1248,32 @@ static bool vt_encode(void *data, struct encoder_frame *frame, struct encoder_pa
 		}
 	}
 
-	code = VTCompressionSessionEncodeFrame(enc->session, pixbuf, pts, dur, NULL, pixbuf, NULL);
-	if (code != noErr) {
-		blog(LOG_WARNING, "[videotoolbox] encode failed with status %d", (int)code);
+	CFDictionaryRef frame_props = NULL;
+	if (enc->force_keyframe) {
+		CFTypeRef prop_keys[1] = {kVTEncodeFrameOptionKey_ForceKeyFrame};
+		CFTypeRef prop_values[1] = {kCFBooleanTrue};
+		frame_props = CFDictionaryCreate(kCFAllocatorDefault, prop_keys, prop_values, 1,
+						 &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	}
+
+	code = VTCompressionSessionEncodeFrame(enc->session, pixbuf, pts, dur, frame_props, pixbuf, NULL);
+
+	if (frame_props)
+		CFRelease(frame_props);
+
+	if (code == noErr) {
+		enc->force_keyframe = false;
+	} else {
 		CFRelease(pixbuf);
+
+		if (code == kVTInvalidSessionErr || code == kVTVideoEncoderMalfunctionErr) {
+			VT_BLOG(LOG_WARNING, "session invalidated (status %d), recreating", (int)code);
+			vt_drop_session(enc);
+			enc->last_recreate_ns = 0;
+			return true;
+		}
+
+		blog(LOG_WARNING, "[videotoolbox] encode failed with status %d", (int)code);
 		goto fail;
 	}
 

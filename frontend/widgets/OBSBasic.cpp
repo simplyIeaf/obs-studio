@@ -1550,7 +1550,7 @@ int OBSBasic::ResetVideo()
 	}
 
 #ifdef OBS_IOS
-	obs_set_video_zerocopy(config_get_bool(App()->GetAppConfig(), "Video", "ZeroCopy"));
+	obs_set_video_zerocopy(true);
 #endif
 
 	ret = AttemptToResetVideo(&ovi);

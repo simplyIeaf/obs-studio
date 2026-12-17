@@ -67,6 +67,29 @@ static void call_void(const char *name)
 	detach(attached);
 }
 
+static void keepalive_callback(bool active)
+{
+	bool attached;
+	JNIEnv *env = attach(&attached);
+	if (!env)
+		return;
+
+	jmethodID method = (*env)->GetStaticMethodID(env, capture_class, "keepAlive", "(Z)V");
+	if (method)
+		(*env)->CallStaticVoidMethod(env, capture_class, method, active ? JNI_TRUE : JNI_FALSE);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionDescribe(env);
+		(*env)->ExceptionClear(env);
+	}
+
+	detach(attached);
+}
+
+void android_jni_register_keepalive(void)
+{
+	obs_android_set_keepalive_callback(keepalive_callback);
+}
+
 void android_jni_video_start(void)
 {
 	call_void("startVideo");

@@ -18,6 +18,10 @@ EXPORT void obs_android_set_surfaces_paused(bool paused);
 
 EXPORT bool obs_android_surfaces_paused(void);
 
+EXPORT void obs_android_set_keepalive_callback(void (*callback)(bool active));
+
+EXPORT void obs_android_keepalive(bool active);
+
 #ifdef __cplusplus
 }
 #endif

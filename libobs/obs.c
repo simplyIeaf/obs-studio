@@ -638,6 +638,7 @@ static int obs_init_video_mix(struct obs_video_info *ovi, struct obs_core_video_
 	struct video_output_info vi;
 
 	pthread_mutex_init_value(&video->gpu_encoder_mutex);
+	pthread_mutex_init_value(&video->sink_mutex);
 
 	make_video_info(&vi, ovi);
 	video->ovi = *ovi;
@@ -674,6 +675,9 @@ static int obs_init_video_mix(struct obs_video_info *ovi, struct obs_core_video_
 	if (pthread_mutex_init(&video->gpu_encoder_mutex, NULL) < 0)
 		return OBS_VIDEO_FAIL;
 
+	if (pthread_mutex_init(&video->sink_mutex, NULL) < 0)
+		return OBS_VIDEO_FAIL;
+
 	gs_enter_context(obs->video.graphics);
 
 	if (video->gpu_conversion && !obs_init_gpu_conversion(video)) {
@@ -688,6 +692,60 @@ static int obs_init_video_mix(struct obs_video_info *ovi, struct obs_core_video_
 	gs_leave_context();
 
 	return OBS_VIDEO_SUCCESS;
+}
+
+static struct obs_core_video_mix *find_video_mix(video_t *video)
+{
+	for (size_t i = 0; i < obs->video.mixes.num; i++) {
+		struct obs_core_video_mix *mix = obs->video.mixes.array[i];
+		if (mix && mix->video == video)
+			return mix;
+	}
+
+	return NULL;
+}
+
+void obs_add_texture_sink(video_t *video, obs_texture_sink_active_t active, obs_texture_sink_draw_t draw,
+			  void *param)
+{
+	if (!obs || !video || !active || !draw)
+		return;
+
+	pthread_mutex_lock(&obs->video.mixes_mutex);
+
+	struct obs_core_video_mix *mix = find_video_mix(video);
+	if (mix) {
+		struct obs_texture_sink sink = {active, draw, param};
+
+		pthread_mutex_lock(&mix->sink_mutex);
+		da_push_back(mix->sinks, &sink);
+		pthread_mutex_unlock(&mix->sink_mutex);
+	}
+
+	pthread_mutex_unlock(&obs->video.mixes_mutex);
+}
+
+void obs_remove_texture_sink(video_t *video, obs_texture_sink_draw_t draw, void *param)
+{
+	if (!obs || !video)
+		return;
+
+	pthread_mutex_lock(&obs->video.mixes_mutex);
+
+	struct obs_core_video_mix *mix = find_video_mix(video);
+	if (mix) {
+		pthread_mutex_lock(&mix->sink_mutex);
+		for (size_t i = 0; i < mix->sinks.num; i++) {
+			struct obs_texture_sink *sink = &mix->sinks.array[i];
+			if (sink->draw == draw && sink->param == param) {
+				da_erase(mix->sinks, i);
+				break;
+			}
+		}
+		pthread_mutex_unlock(&mix->sink_mutex);
+	}
+
+	pthread_mutex_unlock(&obs->video.mixes_mutex);
 }
 
 struct obs_core_video_mix *obs_create_video_mix(struct obs_video_info *ovi)
@@ -862,6 +920,10 @@ void obs_free_video_mix(struct obs_core_video_mix *video)
 		pthread_mutex_destroy(&video->gpu_encoder_mutex);
 		pthread_mutex_init_value(&video->gpu_encoder_mutex);
 		da_free(video->gpu_encoders);
+
+		pthread_mutex_destroy(&video->sink_mutex);
+		pthread_mutex_init_value(&video->sink_mutex);
+		da_free(video->sinks);
 
 		video->gpu_encoder_active = 0;
 		video->cur_texture = 0;

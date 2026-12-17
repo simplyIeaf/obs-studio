@@ -1,6 +1,7 @@
 #include "gl-subsystem.h"
 
 #include <EGL/eglext.h>
+#include <util/platform.h>
 
 #ifdef __ANDROID__
 #include <android/native_window.h>
@@ -185,8 +186,18 @@ extern void device_enter_context(gs_device_t *device)
 	const struct gl_platform *plat = device->plat;
 	EGLSurface surface = device->cur_swap ? device->cur_swap->wi->surface : plat->pbuffer;
 
-	if (!eglMakeCurrent(plat->display, surface, surface, plat->context))
-		blog(LOG_ERROR, "Failed to make context current: 0x%X", eglGetError());
+	if (!eglMakeCurrent(plat->display, surface, surface, plat->context)) {
+		static uint64_t last_report;
+		const uint64_t now = os_gettime_ns();
+
+		if (!last_report || now - last_report > 5000000000ULL) {
+			last_report = now;
+			blog(LOG_ERROR, "Failed to make context current: 0x%X", eglGetError());
+		}
+
+		if (surface != plat->pbuffer)
+			eglMakeCurrent(plat->display, plat->pbuffer, plat->pbuffer, plat->context);
+	}
 }
 
 extern void device_leave_context(gs_device_t *device)

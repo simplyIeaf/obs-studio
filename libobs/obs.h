@@ -936,6 +936,14 @@ EXPORT void obs_remove_raw_audio_callback(size_t mix_idx, audio_output_callback_
 EXPORT uint64_t obs_get_video_frame_time(void);
 
 EXPORT void obs_set_video_zerocopy(bool enable);
+
+typedef bool (*obs_texture_sink_active_t)(void *param);
+typedef bool (*obs_texture_sink_draw_t)(void *param, gs_texture_t *texture, uint32_t width, uint32_t height,
+					uint64_t timestamp_ns);
+
+EXPORT void obs_add_texture_sink(video_t *video, obs_texture_sink_active_t active, obs_texture_sink_draw_t draw,
+				 void *param);
+EXPORT void obs_remove_texture_sink(video_t *video, obs_texture_sink_draw_t draw, void *param);
 EXPORT void obs_set_external_video_mode(bool enable);
 EXPORT bool obs_get_external_video_mode(void);
 EXPORT bool obs_external_video_pending(void);

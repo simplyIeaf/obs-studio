@@ -666,6 +666,38 @@ struct os_inhibit_info {
 	bool active;
 };
 
+#ifdef __ANDROID__
+extern void obs_android_keepalive(bool active);
+
+os_inhibit_t *os_inhibit_sleep_create(const char *reason)
+{
+	struct os_inhibit_info *info = bzalloc(sizeof(*info));
+	info->reason = bstrdup(reason);
+	return info;
+}
+
+bool os_inhibit_sleep_set_active(os_inhibit_t *info, bool active)
+{
+	if (!info)
+		return false;
+	if (info->active == active)
+		return false;
+
+	info->active = active;
+	obs_android_keepalive(active);
+	return true;
+}
+
+void os_inhibit_sleep_destroy(os_inhibit_t *info)
+{
+	if (!info)
+		return;
+
+	os_inhibit_sleep_set_active(info, false);
+	bfree(info->reason);
+	bfree(info);
+}
+#else
 os_inhibit_t *os_inhibit_sleep_create(const char *reason)
 {
 	struct os_inhibit_info *info = bzalloc(sizeof(*info));
@@ -789,6 +821,7 @@ void os_inhibit_sleep_destroy(os_inhibit_t *info)
 		bfree(info);
 	}
 }
+#endif
 
 #endif
 
