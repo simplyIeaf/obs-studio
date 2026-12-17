@@ -31,7 +31,7 @@ sudo apt-get install -y build-essential cmake ninja-build nasm pkg-config git cu
 pipx install aqtinstall
 ```
 
-**2. Install the Android SDK and NDK**
+**2. Install the Android tools**
 
 Download the "Command line tools only" package from https://developer.android.com/studio#command-line-tools-only and unpack it so that `sdkmanager` ends up at `$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager`, then:
 
@@ -71,7 +71,7 @@ build_abi x86_64 android_x86_64
 build_abi x86 android_x86
 ```
 
-**5. Merge them into one APK**
+**5. Merge them into one .APK**
 
 ```bash
 export QT_ANDROID=$HOME/Qt/6.9.3/android_arm64_v8a
@@ -82,8 +82,6 @@ The APK is signed with the debug keystore in `keystores/debug.keystore`. To sign
 ### iOS
 
 **1. Install the tools**
-
-You need a Mac with Xcode 16.4 installed and selected:
 
 ```bash
 sudo xcode-select -s /Applications/Xcode_16.4.app
@@ -148,9 +146,7 @@ Contributing
 - Developer/API documentation can be found here:
   https://obsproject.com/docs
 
-- If you wish to contribute translations, do not submit pull requests.
-  Instead, please use Crowdin.  For more information read this page:
-  https://obsproject.com/wiki/How-To-Contribute-Translations-For-OBS
+- If you wish to contribute translations, you can do so by submitting a pull request
 
 - Contributors to OBS Studio and related repositories are expected to
   follow our Code of Conduct, which can be read here:
