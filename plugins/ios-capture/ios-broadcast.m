@@ -90,6 +90,8 @@ static void sync_observe_latency(uint64_t latency)
 		sync_delay_ns = target > SYNC_DELAY_MAX_NS ? SYNC_DELAY_MAX_NS : target;
 		sync_window_start_ns = now;
 		sync_window_max_ns = latency;
+		blog(LOG_INFO, "[ios-broadcast] audio latency %llu ms, sync delay now %llu ms",
+		     (unsigned long long)(latency / 1000000ULL), (unsigned long long)(sync_delay_ns / 1000000ULL));
 	} else if (now - sync_window_start_ns > SYNC_DECAY_WINDOW_NS) {
 		uint64_t target = sync_window_max_ns + SYNC_DELAY_MARGIN_NS + SYNC_DELAY_MARGIN_NS / 2;
 		if (target < SYNC_DELAY_MIN_NS)
@@ -314,8 +316,14 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 	}
 
 	pthread_mutex_lock(&entries_mutex);
+	bool has_audio_source = false;
 	for (size_t i = 0; i < entries.num; i++) {
 		if (entries.array[i].kind == IOS_BROADCAST_AUDIO)
+			has_audio_source = true;
+	}
+	for (size_t i = 0; i < entries.num; i++) {
+		if (entries.array[i].kind == IOS_BROADCAST_AUDIO ||
+		    (!has_audio_source && entries.array[i].kind == IOS_BROADCAST_VIDEO))
 			obs_source_output_audio(entries.array[i].source, &audio);
 	}
 	pthread_mutex_unlock(&entries_mutex);

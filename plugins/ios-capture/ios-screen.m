@@ -44,7 +44,7 @@ static obs_properties_t *screen_properties(void *data)
 struct obs_source_info ios_screen_info = {
 	.id = "ios_screen_capture",
 	.type = OBS_SOURCE_TYPE_INPUT,
-	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE,
+	.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_DO_NOT_DUPLICATE,
 	.get_name = screen_name,
 	.create = screen_create,
 	.destroy = screen_destroy,
