@@ -24,6 +24,8 @@ jobs:
     name: arm64
     runs-on: macos-15
     timeout-minutes: 240
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -91,6 +93,23 @@ jobs:
           path: ${{ steps.ipa.outputs.path }}
           archive: false
           if-no-files-found: error
+
+      - name: Upload IPA to draft release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_PATH: ${{ steps.ipa.outputs.path }}
+        run: |
+          DRAFT_TAG=$(gh release list --limit 100 --json tagName,isDraft,createdAt --jq '[.[] | select(.isDraft)] | sort_by(.createdAt) | last | .tagName // empty')
+
+          if [ -z "$DRAFT_TAG" ]; then
+            echo "No draft release found. Skipping release upload."
+            exit 0
+          fi
+
+          gh release upload "$DRAFT_TAG" "$IPA_PATH" --clobber
+
+          echo "Uploaded $IPA_PATH to draft release $DRAFT_TAG"
 
       - uses: actions/upload-artifact@v4
         if: failure()
