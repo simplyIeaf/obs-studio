@@ -31,17 +31,10 @@ target_link_libraries(
     "$<LINK_LIBRARY:FRAMEWORK,Metal.framework>"
 )
 
-find_package(Qt6 REQUIRED Core Gui Widgets Svg Network)
-target_link_options(
-  obs-studio
-  PRIVATE
-    -Wl,-export_dynamic
-    "LINKER:-force_load,$<TARGET_FILE:Qt6::Core>"
-    "LINKER:-force_load,$<TARGET_FILE:Qt6::Gui>"
-    "LINKER:-force_load,$<TARGET_FILE:Qt6::Widgets>"
-    "LINKER:-force_load,$<TARGET_FILE:Qt6::Svg>"
-    "LINKER:-force_load,$<TARGET_FILE:Qt6::Network>"
-)
+if(TARGET obs-websocket-core)
+  target_link_libraries(obs-studio PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,obs-websocket-core>")
+  target_link_options(obs-studio PRIVATE -Wl,-export_dynamic)
+endif()
 
 set(OBS_IOS_BUNDLE_ID "com.obsproject.studio" CACHE STRING "iOS bundle identifier")
 set(OBS_IOS_PLIST_TEMPLATE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/templates/Info-ios.plist.in")

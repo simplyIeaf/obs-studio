@@ -17,6 +17,9 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
         const char *name = obs_core_modules[i];
         NSString *moduleName = [NSString stringWithUTF8String:name];
         NSString *binPath = [NSString stringWithFormat:@"%@/lib%@.dylib", frameworks, moduleName];
+        if ([moduleName isEqualToString:@"obs-websocket"]) {
+            binPath = [bundle executablePath];
+        }
         NSString *dataPath = [NSString stringWithFormat:@"%@/obs/obs-modules/core/%@", resources, moduleName];
 
         if (![[NSFileManager defaultManager] fileExistsAtPath:binPath]) {

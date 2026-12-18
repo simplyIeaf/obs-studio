@@ -31,8 +31,17 @@ find_package(Asio 1.12.1 REQUIRED)
 add_library(obs-websocket MODULE)
 add_library(OBS::websocket ALIAS obs-websocket)
 
+if(OS_IOS)
+  add_library(obs-websocket-core STATIC)
+  set(_ws obs-websocket-core)
+  target_sources(obs-websocket PRIVATE src/ios-stub.c)
+  target_link_libraries(obs-websocket PRIVATE OBS::libobs)
+else()
+  set(_ws obs-websocket)
+endif()
+
 target_sources(
-  obs-websocket
+  ${_ws}
   PRIVATE # cmake-format: sortable
           src/Config.cpp
           src/Config.h
@@ -47,7 +56,7 @@ target_sources(
           src/WebSocketApi.h)
 
 target_sources(
-  obs-websocket
+  ${_ws}
   PRIVATE # cmake-format: sortable
           src/websocketserver/rpc/WebSocketSession.h
           src/websocketserver/types/WebSocketCloseCode.h
@@ -57,7 +66,7 @@ target_sources(
           src/websocketserver/WebSocketServer_Protocol.cpp)
 
 target_sources(
-  obs-websocket
+  ${_ws}
   PRIVATE # cmake-format: sortable
           src/eventhandler/EventHandler.cpp
           src/eventhandler/EventHandler.h
@@ -75,7 +84,7 @@ target_sources(
           src/eventhandler/types/EventSubscription.h)
 
 target_sources(
-  obs-websocket
+  ${_ws}
   PRIVATE # cmake-format: sortable
           src/requesthandler/RequestBatchHandler.cpp
           src/requesthandler/RequestBatchHandler.h
@@ -105,7 +114,7 @@ target_sources(
           src/requesthandler/types/RequestStatus.h)
 
 target_sources(
-  obs-websocket
+  ${_ws}
   PRIVATE # cmake-format: sortable
           src/utils/Compat.cpp
           src/utils/Compat.h
@@ -129,14 +138,14 @@ target_sources(
           src/utils/Utils.h)
 
 configure_file(src/plugin-macros.h.in plugin-macros.generated.h)
-target_sources(obs-websocket PRIVATE plugin-macros.generated.h)
+target_sources(${_ws} PRIVATE plugin-macros.generated.h)
 
 target_compile_definitions(
-  obs-websocket PRIVATE ASIO_STANDALONE $<$<BOOL:${PLUGIN_TESTS}>:PLUGIN_TESTS>
+  ${_ws} PRIVATE ASIO_STANDALONE $<$<BOOL:${PLUGIN_TESTS}>:PLUGIN_TESTS>
                         $<$<PLATFORM_ID:Windows>:_WEBSOCKETPP_CPP11_STL_> $<$<PLATFORM_ID:Windows>:_WIN32_WINNT=0x0603>)
 
 target_compile_options(
-  obs-websocket
+  ${_ws}
   PRIVATE $<$<PLATFORM_ID:Windows>:/wd4267>
           $<$<PLATFORM_ID:Windows>:/wd4996>
           $<$<COMPILE_LANG_AND_ID:CXX,GNU,AppleClang,Clang>:-Wall>
@@ -154,7 +163,7 @@ target_compile_options(
           $<$<COMPILE_LANG_AND_ID:CXX,AppleClang,Clang>:-Wno-quoted-include-in-framework-header>)
 
 target_link_libraries(
-  obs-websocket
+  ${_ws}
   PRIVATE OBS::libobs
           OBS::frontend-api
           OBS::websocket-api
@@ -163,24 +172,9 @@ target_link_libraries(
           Asio::Asio
           qrcodegencpp::qrcodegencpp)
 
-if(OS_IOS)
-  foreach(_qt_target Core Gui Widgets Svg Network)
-    target_include_directories(
-      obs-websocket
-      SYSTEM
-      PRIVATE $<TARGET_PROPERTY:Qt6::${_qt_target},INTERFACE_INCLUDE_DIRECTORIES>
-    )
-    target_compile_definitions(
-      obs-websocket
-      PRIVATE $<TARGET_PROPERTY:Qt6::${_qt_target},INTERFACE_COMPILE_DEFINITIONS>
-    )
-  endforeach()
-  target_link_options(obs-websocket PRIVATE -Wl,-undefined,dynamic_lookup)
-else()
-  target_link_libraries(obs-websocket PRIVATE Qt::Core Qt::Widgets Qt::Svg Qt::Network)
-endif()
+target_link_libraries(${_ws} PRIVATE Qt::Core Qt::Widgets Qt::Svg Qt::Network)
 
-target_link_options(obs-websocket PRIVATE $<$<PLATFORM_ID:Windows>:/IGNORE:4099>)
+target_link_options(${_ws} PRIVATE $<$<PLATFORM_ID:Windows>:/IGNORE:4099>)
 
 set_target_properties_obs(
   obs-websocket
@@ -195,4 +189,9 @@ if(OS_WINDOWS)
     TARGET obs-websocket
     APPEND
     PROPERTY AUTORCC_OPTIONS --format-version 1)
+endif()
+
+if(OS_IOS)
+  set_target_properties_obs(obs-websocket PROPERTIES FOLDER plugins PREFIX "")
+  set_target_properties(obs-websocket-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
