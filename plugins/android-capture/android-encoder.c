@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include "android-capture.h"
 
 #include <errno.h>
@@ -546,12 +547,9 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 	return ok;
 }
 
-static void encoder_destroy(void *data)
+static void *encoder_release_thread(void *data)
 {
 	struct android_encoder *enc = data;
-
-	if (enc->surface_mode && enc->video)
-		obs_remove_texture_sink(enc->video, sink_draw, enc);
 
 	if (enc->display != EGL_NO_DISPLAY) {
 		if (enc->context != EGL_NO_CONTEXT)
@@ -571,6 +569,23 @@ static void encoder_destroy(void *data)
 	da_free(enc->header);
 	da_free(enc->packet);
 	bfree(enc);
+	return NULL;
+}
+
+static void encoder_destroy(void *data)
+{
+	struct android_encoder *enc = data;
+
+	if (enc->surface_mode && enc->video)
+		obs_remove_texture_sink(enc->video, sink_draw, enc);
+
+	pthread_t thread;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	if (pthread_create(&thread, &attr, encoder_release_thread, enc) != 0)
+		encoder_release_thread(enc);
+	pthread_attr_destroy(&attr);
 }
 
 static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const char *mime)
