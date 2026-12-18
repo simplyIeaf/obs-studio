@@ -177,7 +177,7 @@ target_link_libraries(${_ws} PRIVATE Qt::Core Qt::Widgets Qt::Svg Qt::Network)
 target_link_options(${_ws} PRIVATE $<$<PLATFORM_ID:Windows>:/IGNORE:4099>)
 
 set_target_properties_obs(
-  obs-websocket
+  ${_ws}
   PROPERTIES FOLDER plugins
              PREFIX ""
              AUTOMOC ON
@@ -186,7 +186,7 @@ set_target_properties_obs(
 
 if(OS_WINDOWS)
   set_property(
-    TARGET obs-websocket
+    TARGET ${_ws}
     APPEND
     PROPERTY AUTORCC_OPTIONS --format-version 1)
 endif()
