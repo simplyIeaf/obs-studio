@@ -6,7 +6,7 @@ labels: bug
 ---
 
 ### Describe the issue
-Description of the issue
+<!-- description of the issue -->
 
 ### Steps to reproduce
 1. 
@@ -16,5 +16,5 @@ Description of the issue
 
 ### Device model
 - Device:
-- OS version:
+- Android version:
 - App version:
