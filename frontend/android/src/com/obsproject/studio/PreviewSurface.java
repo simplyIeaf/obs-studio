@@ -12,6 +12,8 @@ public final class PreviewSurface {
 
     private static native void nativeSurfaceAvailable(long id, Surface surface);
 
+    private static final android.os.Handler RELEASER = new android.os.Handler(android.os.Looper.getMainLooper());
+
     private static native void nativeSurfaceDestroyed(long id);
 
     public static void attach(final View parent, final long id) {
@@ -37,7 +39,8 @@ public final class PreviewSurface {
                 @Override
                 public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
                     nativeSurfaceDestroyed(id);
-                    return true;
+                    RELEASER.postDelayed(texture::release, 1500);
+                    return false;
                 }
 
                 @Override

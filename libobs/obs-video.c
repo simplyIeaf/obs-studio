@@ -1441,13 +1441,20 @@ bool obs_graphics_thread_loop(struct obs_graphics_context *context)
 	if (external_mode) {
 		output_external_frame();
 	} else {
-		profile_start(output_frame_name);
-		output_frames();
-		profile_end(output_frame_name);
+#ifdef __ANDROID__
+		bool idle_in_background = obs_android_surfaces_paused() && !video_output_active(obs->video.video);
+#else
+		bool idle_in_background = false;
+#endif
+		if (!idle_in_background) {
+			profile_start(output_frame_name);
+			output_frames();
+			profile_end(output_frame_name);
 
-		profile_start(render_displays_name);
-		render_displays();
-		profile_end(render_displays_name);
+			profile_start(render_displays_name);
+			render_displays();
+			profile_end(render_displays_name);
+		}
 
 		if (external_target)
 			external_should_activate();
