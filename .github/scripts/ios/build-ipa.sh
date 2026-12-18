@@ -29,7 +29,7 @@ cmake --preset ios \
 	-DOBS_VERSION_OVERRIDE="$VERSION"
 
 BUILD_LOG="$BUILD/build.log"
-ERROR_PATTERN="error:|fatal error:|undefined symbol|ld: "
+ERROR_PATTERN="error:|fatal error:|undefined symbol|ld: |Undefined symbols|referenced from|^  \"
 if ! cmake --build "$BUILD" --config Release --parallel "$(sysctl -n hw.ncpu)" \
 	>"$BUILD_LOG" 2>&1; then
 	echo "==== full build failed, building each target separately to collect all errors ===="

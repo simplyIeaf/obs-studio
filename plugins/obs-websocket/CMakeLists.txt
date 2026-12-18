@@ -158,14 +158,27 @@ target_link_libraries(
   PRIVATE OBS::libobs
           OBS::frontend-api
           OBS::websocket-api
-          Qt::Core
-          Qt::Widgets
-          Qt::Svg
-          Qt::Network
           nlohmann_json::nlohmann_json
           Websocketpp::Websocketpp
           Asio::Asio
           qrcodegencpp::qrcodegencpp)
+
+if(OS_IOS)
+  foreach(_qt_target Core Gui Widgets Svg Network)
+    target_include_directories(
+      obs-websocket
+      SYSTEM
+      PRIVATE $<TARGET_PROPERTY:Qt6::${_qt_target},INTERFACE_INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(
+      obs-websocket
+      PRIVATE $<TARGET_PROPERTY:Qt6::${_qt_target},INTERFACE_COMPILE_DEFINITIONS>
+    )
+  endforeach()
+  target_link_options(obs-websocket PRIVATE -Wl,-undefined,dynamic_lookup)
+else()
+  target_link_libraries(obs-websocket PRIVATE Qt::Core Qt::Widgets Qt::Svg Qt::Network)
+endif()
 
 target_link_options(obs-websocket PRIVATE $<$<PLATFORM_ID:Windows>:/IGNORE:4099>)
 
