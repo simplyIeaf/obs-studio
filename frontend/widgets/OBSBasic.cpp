@@ -842,6 +842,23 @@ void OBSBasic::InitBasicConfigDefaults2()
 	}
 
 #ifdef OBS_IOS
+	{
+		const std::string save_path = GetDefaultVideoSavePath();
+		const char *path_keys[][2] = {{"SimpleOutput", "FilePath"}, {"AdvOut", "RecFilePath"}, {"AdvOut", "FFFilePath"}};
+		bool changed = false;
+		for (auto &key : path_keys) {
+			const char *current = config_get_string(activeConfiguration, key[0], key[1]);
+			if (!current || !*current || os_file_exists(current) == false) {
+				config_set_string(activeConfiguration, key[0], key[1], save_path.c_str());
+				changed = true;
+			}
+		}
+		if (changed)
+			config_save_safe(activeConfiguration, "tmp", nullptr);
+	}
+#endif
+
+#ifdef OBS_IOS
 	config_set_default_int(activeConfiguration, "Audio", "AudioOffset", 10);
 
 	if (!config_get_bool(App()->GetUserConfig(), "General", "IOSStreamEncoder1")) {

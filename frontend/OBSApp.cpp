@@ -61,6 +61,8 @@
 #endif
 
 #include <chrono>
+#include <atomic>
+#include <thread>
 #include <sstream>
 
 #ifdef _WIN32
@@ -1496,7 +1498,41 @@ bool OBSApp::OBSInit()
 		&OBS::CrashHandler::applicationShutdownHandler);
 
 	connect(this, &QGuiApplication::applicationStateChanged, this,
-		[this](Qt::ApplicationState state) { ResetHotkeyState(state == Qt::ApplicationActive); });
+		[this](Qt::ApplicationState state) {
+#ifdef __ANDROID__
+			blog(LOG_INFO, "Application state changed: %d (surfaces paused: %d)", (int)state,
+			     (int)obs_android_surfaces_paused());
+#endif
+			ResetHotkeyState(state == Qt::ApplicationActive);
+		});
+#ifdef __ANDROID__
+	{
+		static std::atomic<uint64_t> heartbeat{os_gettime_ns()};
+		auto *beat = new QTimer(this);
+		connect(beat, &QTimer::timeout, this, [] { heartbeat = os_gettime_ns(); });
+		beat->start(500);
+
+		std::thread([this]() {
+			bool reported = false;
+			for (;;) {
+				std::this_thread::sleep_for(std::chrono::seconds(1));
+				const uint64_t idle = os_gettime_ns() - heartbeat.load();
+				const bool stalled = idle > 6000000000ULL &&
+						     applicationState() == Qt::ApplicationActive;
+				if (stalled && !reported) {
+					blog(LOG_WARNING,
+					     "UI thread has not responded for %llu ms (surfaces paused: %d, video active: %d)",
+					     (unsigned long long)(idle / 1000000ULL),
+					     (int)obs_android_surfaces_paused(), (int)video_output_active(obs_get_video()));
+					reported = true;
+				} else if (!stalled && reported) {
+					blog(LOG_WARNING, "UI thread responsive again");
+					reported = false;
+				}
+			}
+		}).detach();
+	}
+#endif
 	ResetHotkeyState(applicationState() == Qt::ApplicationActive);
 
 	connect(crashHandler_.get(), &OBS::CrashHandler::crashLogUploadFailed, this,

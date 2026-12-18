@@ -4,6 +4,10 @@
 
 #include <QWidget>
 
+#include <functional>
+#include <memory>
+#include <thread>
+
 #define GREY_COLOR_BACKGROUND 0xFF4C4C4C
 
 class OBSQTDisplay : public QWidget {
@@ -39,6 +43,15 @@ public:
 	void UpdateDisplayBackgroundColor();
 	void CreateDisplay();
 	void ReleaseDisplay() { display = nullptr; }
+	void ReleaseDisplayAsync(std::function<void()> after)
+	{
+		auto holder = std::make_shared<OBSDisplay>(std::move(display));
+		std::thread([holder, after]() mutable {
+			holder.reset();
+			if (after)
+				after();
+		}).detach();
+	}
 	void DestroyDisplay()
 	{
 		display = nullptr;

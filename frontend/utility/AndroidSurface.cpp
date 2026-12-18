@@ -28,11 +28,15 @@ void drop_window(Entry &entry)
 	if (!entry.window)
 		return;
 
-	if (entry.display)
-		entry.display->ReleaseDisplay();
-
-	ANativeWindow_release(entry.window);
+	ANativeWindow *window = entry.window;
 	entry.window = nullptr;
+
+	if (entry.display) {
+		entry.display->ReleaseDisplayAsync([window]() { ANativeWindow_release(window); });
+		return;
+	}
+
+	ANativeWindow_release(window);
 }
 
 void surface_available(JNIEnv *env, jclass, jlong id, jobject surface)
