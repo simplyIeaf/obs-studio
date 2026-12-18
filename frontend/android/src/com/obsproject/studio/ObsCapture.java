@@ -27,7 +27,13 @@ import java.nio.ByteOrder;
 public final class ObsCapture {
     private static final String TAG = "obs";
     private static final int SAMPLE_RATE = 48000;
-    private static final Handler handler = new Handler(Looper.getMainLooper());
+    private static final Handler handler = createWorker();
+
+    private static Handler createWorker() {
+        android.os.HandlerThread thread = new android.os.HandlerThread("obs-capture");
+        thread.start();
+        return new Handler(thread.getLooper());
+    }
 
     private static Context context;
     private static MediaProjection projection;
@@ -226,11 +232,17 @@ public final class ObsCapture {
     }
 
     static void projectionDenied() {
-        requesting = false;
-        denied = true;
+        handler.post(() -> {
+            requesting = false;
+            denied = true;
+        });
     }
 
     static void projectionReady(MediaProjection value) {
+        handler.post(() -> projectionReadyOnWorker(value));
+    }
+
+    private static void projectionReadyOnWorker(MediaProjection value) {
         requesting = false;
         projection = value;
         projection.registerCallback(new MediaProjection.Callback() {
