@@ -15,6 +15,10 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ******************************************************************************/
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include "obs-core-modules-loader.h"
 #include "obs-core-modules.h"
 #include "obs-defs.h"
@@ -560,6 +564,12 @@ static void load_all_callback(void *param, const struct obs_module_info2 *info)
 	return;
 
 load_failure:
+#if defined(__APPLE__) && TARGET_OS_IOS
+	if (strcmp(info->name, "obs-websocket") == 0) {
+		blog(LOG_WARNING, "Optional module '%s' failed to load, continuing without it", info->name);
+		return;
+	}
+#endif
 	if (fail_info) {
 		dstr_cat(&fail_info->fail_modules, info->name);
 		dstr_cat(&fail_info->fail_modules, ";");
