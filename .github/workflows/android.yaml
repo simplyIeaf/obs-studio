@@ -141,6 +141,8 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -207,6 +209,23 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           archive: false
           if-no-files-found: error
+
+      - name: Upload APK to draft release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_PATH: ${{ steps.apk.outputs.path }}
+        run: |
+          DRAFT_TAG=$(gh release list --limit 100 --json tagName,isDraft,createdAt --jq '[.[] | select(.isDraft)] | sort_by(.createdAt) | last | .tagName // empty')
+
+          if [ -z "$DRAFT_TAG" ]; then
+            echo "No draft release found. Skipping release upload."
+            exit 0
+          fi
+
+          gh release upload "$DRAFT_TAG" "$APK_PATH" --clobber
+
+          echo "Uploaded $APK_PATH to draft release $DRAFT_TAG"
 
   cleanup:
     name: Delete project artifacts
