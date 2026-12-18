@@ -19,6 +19,8 @@
 
 #include "OBSBasic.hpp"
 
+#include <QTimer>
+
 #include <components/UIValidation.hpp>
 #include <dialogs/OBSRemux.hpp>
 
@@ -154,6 +156,14 @@ void OBSBasic::StopRecording()
 
 	if (outputHandler->RecordingActive()) {
 		outputHandler->StopRecording(recordingStopping);
+#if defined(__ANDROID__) || defined(OBS_IOS)
+		QTimer::singleShot(15000, this, [this]() {
+			if (outputHandler && outputHandler->RecordingActive()) {
+				blog(LOG_WARNING, "Recording did not stop in time, forcing stop");
+				outputHandler->StopRecording(true);
+			}
+		});
+#endif
 	}
 
 	OnDeactivate();

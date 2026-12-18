@@ -12,6 +12,7 @@
 #include <util/apple/cfstring-utils.h>
 
 #include <assert.h>
+#include <dispatch/dispatch.h>
 
 #define VT_LOG(level, format, ...) blog(level, "[VideoToolbox encoder]: " format, ##__VA_ARGS__)
 #define VT_LOG_ENCODER(encoder, codec_type, level, format, ...)                        \
@@ -653,14 +654,27 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 	return noErr;
 }
 
+static void vt_release_session(VTCompressionSessionRef session)
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+		VTCompressionSessionInvalidate(session);
+		CFRelease(session);
+		dispatch_semaphore_signal(done);
+	});
+
+	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+}
+
 static void vt_destroy(void *data)
 {
 	struct vt_encoder *enc = data;
 
 	if (enc) {
 		if (enc->session != NULL) {
-			VTCompressionSessionInvalidate(enc->session);
-			CFRelease(enc->session);
+			vt_release_session(enc->session);
+			enc->session = NULL;
 		}
 		da_free(enc->packet_data);
 		da_free(enc->extra_data);
@@ -1162,8 +1176,7 @@ fail:
 static void vt_drop_session(struct vt_encoder *enc)
 {
 	if (enc->session) {
-		VTCompressionSessionInvalidate(enc->session);
-		CFRelease(enc->session);
+		vt_release_session(enc->session);
 		enc->session = NULL;
 	}
 }

@@ -1442,7 +1442,7 @@ bool obs_graphics_thread_loop(struct obs_graphics_context *context)
 		output_external_frame();
 	} else {
 #ifdef __ANDROID__
-		bool idle_in_background = obs_android_surfaces_paused() && !video_output_active(obs->video.video);
+		bool idle_in_background = obs_android_surfaces_paused() && !video_output_active(obs_get_video());
 #else
 		bool idle_in_background = false;
 #endif

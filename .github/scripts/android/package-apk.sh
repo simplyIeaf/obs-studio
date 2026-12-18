@@ -5,7 +5,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 HANDOFF="${1:-$ROOT/handoff}"
-VERSION="${OBS_VERSION:-1.0.0}"
+VERSION="${OBS_VERSION:-$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/version.toml" | head -n1)}"
+VERSION="${VERSION:-1.0.0}"
 OUTPUT="$ROOT/dist"
 ABIS="arm64-v8a armeabi-v7a x86_64 x86"
 SCRATCH="$ROOT/merge-scratch"

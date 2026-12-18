@@ -19,6 +19,8 @@
 
 #include "OBSBasic.hpp"
 
+#include <QTimer>
+
 #include <components/UIValidation.hpp>
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
@@ -133,6 +135,14 @@ void OBSBasic::StopStreaming()
 
 	if (outputHandler->StreamingActive()) {
 		outputHandler->StopStreaming(streamingStopping);
+#if defined(__ANDROID__) || defined(OBS_IOS)
+		QTimer::singleShot(8000, this, [this]() {
+			if (outputHandler && outputHandler->StreamingActive()) {
+				blog(LOG_WARNING, "Stream did not stop in time, forcing stop");
+				outputHandler->StopStreaming(true);
+			}
+		});
+#endif
 	}
 
 	// special case: force reset broadcast state if

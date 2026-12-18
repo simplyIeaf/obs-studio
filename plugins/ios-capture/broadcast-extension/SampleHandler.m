@@ -210,6 +210,14 @@
 	if (orientationRef)
 		CFNumberGetValue(orientationRef, kCFNumberSInt32Type, &orientation);
 
+	uint32_t videoFlags = 0;
+	CFTypeRef matrix = CVBufferCopyAttachment(pixels, kCVImageBufferYCbCrMatrixKey, NULL);
+	if (matrix) {
+		if (CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4))
+			videoFlags |= OBS_BROADCAST_VIDEO_MATRIX_601;
+		CFRelease(matrix);
+	}
+
 	const struct obs_surface_api *surfaceApi = atomic_load(&_surfaceMode) ? obs_surface_get_api() : NULL;
 	if (atomic_load(&_surfaceMode) && !surfaceApi)
 		atomic_store(&_surfaceMode, 0);
@@ -225,6 +233,7 @@
 			_frameHeader.height = (uint32_t)CVPixelBufferGetHeight(pixels);
 			_frameHeader.surface_id = surfaceApi->get_id(surface);
 			_frameHeader.orientation = orientation;
+			_frameHeader.flags = videoFlags;
 			uint64_t surfaceTime = [self timestampNs:sampleBuffer];
 			_frameHeader.timestamp_low = (uint32_t)(surfaceTime & 0xFFFFFFFFu);
 			_frameHeader.timestamp_high = (uint32_t)(surfaceTime >> 32);
@@ -308,6 +317,7 @@
 	_frameHeader.height = outHeight;
 	_frameHeader.stride0 = (uint32_t)outStride0;
 	_frameHeader.stride1 = (uint32_t)outStride1;
+	_frameHeader.flags = videoFlags;
 	uint64_t frameTime = [self timestampNs:sampleBuffer];
 	_frameHeader.timestamp_low = (uint32_t)(frameTime & 0xFFFFFFFFu);
 	_frameHeader.timestamp_high = (uint32_t)(frameTime >> 32);

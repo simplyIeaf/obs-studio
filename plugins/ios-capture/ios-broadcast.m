@@ -157,7 +157,8 @@ static void output_planes(const struct obs_broadcast_header *header, uint32_t fo
 	if (format == VIDEO_FORMAT_NV12) {
 		frame.data[1] = plane1;
 		frame.linesize[1] = stride1;
-		video_format_get_parameters_for_format(VIDEO_CS_709, full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
+		video_format_get_parameters_for_format((header->flags & OBS_BROADCAST_VIDEO_MATRIX_601) ? VIDEO_CS_601 : VIDEO_CS_709,
+						       full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
 						       format, frame.color_matrix, frame.color_range_min,
 						       frame.color_range_max);
 	}
