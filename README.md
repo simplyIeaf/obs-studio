@@ -4,12 +4,17 @@
 
 <h1 align="center">OBS Studio</h1>
 
-> This is an Android/iOS port of [OBS Studio](https://github.com/obsproject/obs-studio), make sure to check out the original repository
+<p align="center">
+  <a href="https://github.com/simplyIeaf/obs-studio/releases"><img src="https://img.shields.io/badge/Mobile-Android%2FiOS-3DDC84?logo=android&logoColor=white" alt="Download"></a>
+  <a href="https://discord.com/invite/hRyxKWR6BY"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Join"></a>
+</p>
+
+> This is an Android/iOS port of [OBS Studio](https://github.com/obsproject/obs-studio), make sure to check out the original repository and the project is **experimental**, so expect bugs and make sure to make to report them [here](https://github.com/simplyIeaf/obs-studio/issues)
 
 ## What is OBS Studio?
 
 OBS Studio is software designed for capturing, compositing, encoding,
-recording, and streaming video content, efficiently. It's distributed under the GNU General Public License v2 (or any later version) - see the accompanying COPYING file for more details.
+recording, and streaming video content, efficiently. It's distributed under the GNU General Public License v2 (or any later version), see the accompanying COPYING file for more details.
 
 ## Building
 
@@ -118,7 +123,7 @@ bash .github/scripts/ios/build-ipa.sh
 Official Links
 -----------
 
-- Website: https://obsproject.com
+- Official Website: https://obsproject.com
 
 - Help/Documentation/Guides: https://github.com/obsproject/obs-studio/wiki
 
@@ -137,20 +142,17 @@ Contributing
   via [Patreon](https://www.patreon.com/obsproject), [OpenCollective](https://opencollective.com/obsproject), or [PayPal](https://www.paypal.me/obsproject).  See our [contribute page](https://obsproject.com/contribute) for more information.
 
 - If you wish to contribute code to the project, please make sure to
-  read the coding and commit guidelines:
-  https://github.com/simplyIeaf/obs-studio/blob/master/CONTRIBUTING.md
+  read the coding and commit guidelines [here](https://github.com/simplyIeaf/obs-studio/blob/master/CONTRIBUTING.md)
 
 - Code for the project follows the code style guidelines, located
-  here: https://github.com/simplyIeaf/obs-studio/blob/master/CODESTYLE.md
+  [here](https://github.com/simplyIeaf/obs-studio/blob/master/CODESTYLE.md)
 
-- Developer/API documentation can be found here:
-  https://obsproject.com/docs
+- Developer/API documentation can be found [here](https://obsproject.com/docs)
 
-- If you wish to contribute translations, you can do so by submitting a pull request
+- If you wish to contribute translations, you can do so by submitting a pull request [here](https://github.com/simplyIeaf/obs-studio/pulls)
 
 - Contributors to OBS Studio and related repositories are expected to
-  follow our Code of Conduct, which can be read here:
-  https://github.com/simplyIeaf/obs-studio/blob/master/COC.rst
+  follow our Code of Conduct, which can be read [here](https://github.com/simplyIeaf/obs-studio/blob/master/COC.rst)
 
 SAST Tools
 ----------
