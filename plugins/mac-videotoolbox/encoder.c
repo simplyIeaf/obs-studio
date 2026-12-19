@@ -545,7 +545,13 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 		return code != noErr ? code : kVTParameterErr;
 
 	CFBooleanRef b = NULL;
+#if TARGET_OS_IPHONE
+	code = kVTPropertyNotSupportedErr;
+	if (__builtin_available(iOS 17.4, *))
+		code = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &b);
+#else
 	code = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &b);
+#endif
 
 	if (code == noErr && b != NULL) {
 		enc->hw_enc = CFBooleanGetValue(b);
@@ -643,11 +649,6 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 			     "frame delay might be increased",
 			     code);
 
-#if TARGET_OS_IPHONE
-	code = session_set_prop(s, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
-	if (code != noErr)
-		log_osstatus(LOG_DEBUG, enc, "setting PrioritizeEncodingSpeedOverQuality failed", code);
-#endif
 
 	code = session_set_colorspace(s, enc->colorspace);
 	if (code != noErr) {
