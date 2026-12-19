@@ -99,6 +99,13 @@ struct rtmp_stream {
 	uint64_t total_bytes_sent;
 	int dropped_frames;
 
+	uint64_t progress_bytes;
+	uint64_t progress_ns;
+	uint64_t stats_ns;
+	uint64_t stats_bytes;
+	int stats_dropped;
+	bool stall_reported;
+
 #ifdef TEST_FRAMEDROPS
 	struct deque droptest_info;
 	uint64_t droptest_last_key_check;

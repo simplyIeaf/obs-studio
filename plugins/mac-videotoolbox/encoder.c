@@ -544,22 +544,26 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 	if (code != noErr || !s)
 		return code != noErr ? code : kVTParameterErr;
 
-#if TARGET_OS_IPHONE
-	enc->hw_enc = s != NULL;
-	if (enc->hw_enc)
-		VT_BLOG(LOG_INFO, "session created with hardware encoding");
-#else
 	CFBooleanRef b = NULL;
 	code = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &b);
 
-	if (code == noErr && (enc->hw_enc = CFBooleanGetValue(b)))
+	if (code == noErr && b != NULL) {
+		enc->hw_enc = CFBooleanGetValue(b);
+	} else {
+#if TARGET_OS_IPHONE
+		enc->hw_enc = true;
+#else
+		enc->hw_enc = false;
+#endif
+	}
+
+	if (enc->hw_enc)
 		VT_BLOG(LOG_INFO, "session created with hardware encoding");
 	else
-		enc->hw_enc = false;
+		VT_BLOG(LOG_WARNING, "session created with SOFTWARE encoding, expect higher CPU use and delay");
 
 	if (b != NULL)
 		CFRelease(b);
-#endif
 
 	if (enc->codec_type == kCMVideoCodecType_H264 || enc->codec_type == kCMVideoCodecType_HEVC) {
 		// This can fail when using GPU hardware encoding
@@ -638,6 +642,12 @@ static OSStatus create_encoder(struct vt_encoder *enc)
 			     "setting kVTCompressionPropertyKey_RealTime failed, "
 			     "frame delay might be increased",
 			     code);
+
+#if TARGET_OS_IPHONE
+	code = session_set_prop(s, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+	if (code != noErr)
+		log_osstatus(LOG_DEBUG, enc, "setting PrioritizeEncodingSpeedOverQuality failed", code);
+#endif
 
 	code = session_set_colorspace(s, enc->colorspace);
 	if (code != noErr) {

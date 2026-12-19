@@ -137,12 +137,59 @@ static int select_level(const struct encoder_config *config)
 	return 0x10000;
 }
 
+static const char *const avc_candidates[] = {
+	"c2.qti.avc.encoder",       "c2.exynos.h264.encoder", "c2.mtk.avc.encoder",
+	"c2.hisi.avc.encoder",      "c2.unisoc.avc.encoder",  "OMX.qcom.video.encoder.avc",
+	"OMX.Exynos.AVC.Encoder",   "OMX.MTK.VIDEO.ENCODER.AVC", "OMX.hisi.video.encoder.avc",
+};
+
+static const char *const hevc_candidates[] = {
+	"c2.qti.hevc.encoder",      "c2.exynos.hevc.encoder", "c2.mtk.hevc.encoder",
+	"c2.hisi.hevc.encoder",     "c2.unisoc.hevc.encoder", "OMX.qcom.video.encoder.hevc",
+	"OMX.Exynos.HEVC.Encoder",  "OMX.MTK.VIDEO.ENCODER.HEVC", "OMX.hisi.video.encoder.hevc",
+};
+
+static AMediaCodec *configure_codec(AMediaCodec *codec, struct encoder_config *config, int tier);
+
 static AMediaCodec *start_codec(struct encoder_config *config, int tier)
 {
+	const bool hevc = strcmp(config->mime, MIME_HEVC) == 0;
+	const char *const *names = hevc ? hevc_candidates : avc_candidates;
+	const size_t count = hevc ? sizeof(hevc_candidates) / sizeof(hevc_candidates[0])
+				  : sizeof(avc_candidates) / sizeof(avc_candidates[0]);
+
+	for (size_t i = 0; i < count; i++) {
+		AMediaCodec *named = AMediaCodec_createCodecByName(names[i]);
+		if (!named)
+			continue;
+
+		AMediaCodec *started = configure_codec(named, config, tier);
+		if (started)
+			return started;
+	}
+
 	AMediaCodec *codec = AMediaCodec_createEncoderByType(config->mime);
 	if (!codec)
 		return NULL;
 
+	if (!codec_is_hardware(codec)) {
+		static bool warned;
+		if (!warned) {
+			warned = true;
+			blog(LOG_WARNING,
+			     "[android-capture] The default %s encoder is a software codec and no hardware codec "
+			     "could be opened; refusing to fall back silently to software encoding",
+			     config->mime);
+		}
+		AMediaCodec_delete(codec);
+		return NULL;
+	}
+
+	return configure_codec(codec, config, tier);
+}
+
+static AMediaCodec *configure_codec(AMediaCodec *codec, struct encoder_config *config, int tier)
+{
 	if (!codec_is_hardware(codec)) {
 		AMediaCodec_delete(codec);
 		return NULL;
@@ -683,6 +730,12 @@ static void *encoder_create(obs_data_t *settings, obs_encoder_t *encoder, const 
 	     config.width, config.height, config.bitrate / 1000,
 	     config.bitrate_mode == BITRATE_VBR ? "VBR" : "CBR", config.keyint,
 	     enc->surface_mode ? "GPU surface" : "buffer");
+
+	char *codec_name = NULL;
+	if (AMediaCodec_getName(enc->codec, &codec_name) == AMEDIA_OK && codec_name) {
+		blog(LOG_INFO, "[android-capture] using hardware codec %s", codec_name);
+		AMediaCodec_releaseName(enc->codec, codec_name);
+	}
 
 	if (enc->surface_mode)
 		obs_add_texture_sink(enc->video, sink_active, sink_draw, enc);

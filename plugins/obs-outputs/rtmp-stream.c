@@ -19,6 +19,8 @@
 #include "rtmp-av1.h"
 #include "rtmp-hevc.h"
 
+#define RTMP_STALL_TIMEOUT_NS 15000000000ULL
+
 #include <obs-avc.h>
 #include <obs-hevc.h>
 
@@ -1346,6 +1348,12 @@ static bool init_connect(struct rtmp_stream *stream)
 	os_atomic_set_bool(&stream->encode_error, false);
 	stream->total_bytes_sent = 0;
 	stream->dropped_frames = 0;
+	stream->progress_bytes = 0;
+	stream->progress_ns = 0;
+	stream->stats_ns = 0;
+	stream->stats_bytes = 0;
+	stream->stats_dropped = 0;
+	stream->stall_reported = false;
 	stream->min_priority = 0;
 	stream->got_first_packet = false;
 
@@ -1849,6 +1857,59 @@ static void rtmp_stream_data(void *data, struct encoder_packet *packet)
 		os_atomic_set_bool(&stream->encode_error, true);
 		os_sem_post(stream->send_sem);
 		return;
+	}
+
+	{
+		static int64_t last_audio_dts_ms;
+		static int64_t last_video_dts_ms;
+		static uint64_t last_report_ns;
+		const bool video_packet = packet->type == OBS_ENCODER_VIDEO;
+		const int64_t dts_ms = packet->dts_usec / 1000;
+		const uint64_t now_ns = os_gettime_ns();
+
+		if (video_packet)
+			last_video_dts_ms = dts_ms;
+		else
+			last_audio_dts_ms = dts_ms;
+
+		if (!stream->progress_ns || stream->total_bytes_sent != stream->progress_bytes) {
+			stream->progress_bytes = stream->total_bytes_sent;
+			stream->progress_ns = now_ns;
+			stream->stall_reported = false;
+		} else if (!stream->stall_reported && now_ns - stream->progress_ns > RTMP_STALL_TIMEOUT_NS &&
+			   !stopping(stream)) {
+			stream->stall_reported = true;
+			do_log(LOG_WARNING,
+			       "Network stalled: no data accepted for %llu seconds, dropping the connection to reconnect",
+			       (unsigned long long)((now_ns - stream->progress_ns) / 1000000000ULL));
+			shutdown(stream->rtmp.m_sb.sb_socket, 2);
+		}
+
+		if (!stream->stats_ns) {
+			stream->stats_ns = now_ns;
+			stream->stats_bytes = stream->total_bytes_sent;
+			stream->stats_dropped = stream->dropped_frames;
+		} else if (now_ns - stream->stats_ns >= 10000000000ULL) {
+			uint64_t elapsed_ms = (now_ns - stream->stats_ns) / 1000000ULL;
+			uint64_t bytes = stream->total_bytes_sent - stream->stats_bytes;
+			do_log(LOG_INFO,
+			       "[stats] sent %llu kbps, congestion %.0f%%, dropped %d (total %d), send queue age %lld ms",
+			       (unsigned long long)(elapsed_ms ? bytes * 8 / elapsed_ms : 0),
+			       (double)(stream->congestion * 100.0f), stream->dropped_frames - stream->stats_dropped,
+			       stream->dropped_frames, (long long)((int64_t)(now_ns / 1000000ULL) - (packet->sys_dts_usec / 1000)));
+			stream->stats_ns = now_ns;
+			stream->stats_bytes = stream->total_bytes_sent;
+			stream->stats_dropped = stream->dropped_frames;
+		}
+
+		if (!last_report_ns || now_ns - last_report_ns > 10000000000ULL) {
+			last_report_ns = now_ns;
+			do_log(LOG_INFO,
+			       "[sync] packet dts: audio %lld ms, video %lld ms (audio - video %lld ms), pipeline lag %lld ms",
+			       (long long)last_audio_dts_ms, (long long)last_video_dts_ms,
+			       (long long)(last_audio_dts_ms - last_video_dts_ms),
+			       (long long)((int64_t)(now_ns / 1000000ULL) - (packet->sys_dts_usec / 1000)));
+		}
 	}
 
 	if (packet->type == OBS_ENCODER_VIDEO) {

@@ -34,6 +34,42 @@ static volatile int connected_clients;
 static int listen_fd = -1;
 
 static volatile int active_client = -1;
+static volatile int active_audio_client = -1;
+
+#define MAX_SNAPSHOT 8
+
+struct source_snapshot {
+	obs_source_t *sources[MAX_SNAPSHOT];
+	size_t count;
+};
+
+static void snapshot_sources(struct source_snapshot *snapshot, enum ios_broadcast_kind kind, bool include_video_fallback)
+{
+	snapshot->count = 0;
+
+	pthread_mutex_lock(&entries_mutex);
+	bool has_kind = false;
+	for (size_t i = 0; i < entries.num; i++) {
+		if (entries.array[i].kind == kind)
+			has_kind = true;
+	}
+	for (size_t i = 0; i < entries.num && snapshot->count < MAX_SNAPSHOT; i++) {
+		if (entries.array[i].kind == kind || (include_video_fallback && !has_kind &&
+						      entries.array[i].kind == IOS_BROADCAST_VIDEO)) {
+			obs_source_t *ref = obs_source_get_ref(entries.array[i].source);
+			if (ref)
+				snapshot->sources[snapshot->count++] = ref;
+		}
+	}
+	pthread_mutex_unlock(&entries_mutex);
+}
+
+static void release_snapshot(struct source_snapshot *snapshot)
+{
+	for (size_t i = 0; i < snapshot->count; i++)
+		obs_source_release(snapshot->sources[i]);
+	snapshot->count = 0;
+}
 
 bool ios_broadcast_connected(void)
 {
@@ -163,12 +199,11 @@ static void output_planes(const struct obs_broadcast_header *header, uint32_t fo
 						       frame.color_range_max);
 	}
 
-	pthread_mutex_lock(&entries_mutex);
-	for (size_t i = 0; i < entries.num; i++) {
-		if (entries.array[i].kind == IOS_BROADCAST_VIDEO)
-			obs_source_output_video(entries.array[i].source, &frame);
-	}
-	pthread_mutex_unlock(&entries_mutex);
+	struct source_snapshot snapshot;
+	snapshot_sources(&snapshot, IOS_BROADCAST_VIDEO, false);
+	for (size_t i = 0; i < snapshot.count; i++)
+		obs_source_output_video(snapshot.sources[i], &frame);
+	release_snapshot(&snapshot);
 }
 
 static void deliver_video(const struct obs_broadcast_header *header, uint8_t *payload)
@@ -282,6 +317,85 @@ static bool deliver_surface(const struct obs_broadcast_header *header, struct ro
 	return ok;
 }
 
+#define AUDIO_SNAP_NS 15000000ULL
+#define AUDIO_STATS_INTERVAL_NS 10000000000ULL
+
+static uint64_t audio_expected_ns;
+static uint32_t audio_expected_rate;
+static uint64_t audio_stats_start_ns;
+static uint64_t audio_transport_sum_ns;
+static uint64_t audio_age_sum_ns;
+static uint64_t audio_stats_count;
+static uint64_t audio_stats_max_transport_ns;
+static uint32_t audio_last_sequence;
+static uint32_t audio_dropped_packets;
+
+static uint64_t audio_timestamp(const struct obs_broadcast_header *header, uint64_t duration)
+{
+	uint64_t now = os_gettime_ns();
+	uint64_t sent = ((uint64_t)header->timestamp_high << 32) | header->timestamp_low;
+	uint64_t send_time = ((uint64_t)header->send_high << 32) | header->send_low;
+	bool discontinuity = (header->flags & OBS_BROADCAST_FLAG_DISCONTINUITY) != 0;
+	bool continuing = audio_expected_ns && audio_expected_rate == header->sample_rate && !discontinuity;
+	uint64_t timestamp;
+
+	if (header->sequence && audio_last_sequence && header->sequence != audio_last_sequence + 1)
+		audio_dropped_packets += header->sequence - audio_last_sequence - 1;
+	audio_last_sequence = header->sequence;
+
+	uint64_t difference = sent > now ? sent - now : now - sent;
+	if (sent && difference <= 1500000000ULL) {
+		timestamp = sent;
+		if (continuing) {
+			uint64_t gap = timestamp > audio_expected_ns ? timestamp - audio_expected_ns
+								      : audio_expected_ns - timestamp;
+			if (gap <= AUDIO_SNAP_NS)
+				timestamp = audio_expected_ns;
+		}
+
+		uint64_t end = timestamp + duration;
+		if (now > end)
+			sync_observe_latency(now - end);
+
+		uint64_t transport = (send_time && now > send_time) ? now - send_time : 0;
+		uint64_t age = now > end ? now - end : 0;
+		audio_transport_sum_ns += transport;
+		audio_age_sum_ns += age;
+		audio_stats_count++;
+		if (transport > audio_stats_max_transport_ns)
+			audio_stats_max_transport_ns = transport;
+	} else if (continuing) {
+		timestamp = audio_expected_ns;
+	} else {
+		timestamp = now > duration ? now - duration : now;
+	}
+
+	audio_expected_ns = timestamp + duration;
+	audio_expected_rate = header->sample_rate;
+
+	if (!audio_stats_start_ns)
+		audio_stats_start_ns = now;
+	if (now - audio_stats_start_ns >= AUDIO_STATS_INTERVAL_NS) {
+		if (audio_stats_count) {
+			blog(LOG_INFO,
+			     "[ios-broadcast] audio: transport avg %llu ms (max %llu ms), capture age avg %llu ms, "
+			     "dropped packets %u, sync delay %llu ms",
+			     (unsigned long long)(audio_transport_sum_ns / audio_stats_count / 1000000ULL),
+			     (unsigned long long)(audio_stats_max_transport_ns / 1000000ULL),
+			     (unsigned long long)(audio_age_sum_ns / audio_stats_count / 1000000ULL),
+			     audio_dropped_packets, (unsigned long long)(sync_delay() / 1000000ULL));
+		}
+		audio_stats_start_ns = now;
+		audio_transport_sum_ns = 0;
+		audio_age_sum_ns = 0;
+		audio_stats_count = 0;
+		audio_stats_max_transport_ns = 0;
+		audio_dropped_packets = 0;
+	}
+
+	return timestamp + sync_delay();
+}
+
 static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *payload)
 {
 	uint32_t channels = header->channels;
@@ -293,8 +407,6 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 	audio.frames = frames;
 	audio.samples_per_sec = header->sample_rate;
 	audio.speakers = channels == 1 ? SPEAKERS_MONO : SPEAKERS_STEREO;
-	audio.timestamp =
-		resolve_timestamp(header, util_mul_div64(frames, 1000000000ULL, header->sample_rate), true);
 
 	if (is_float && header->bits == 32) {
 		audio.format = planar ? AUDIO_FORMAT_FLOAT_PLANAR : AUDIO_FORMAT_FLOAT;
@@ -316,18 +428,14 @@ static void deliver_audio(const struct obs_broadcast_header *header, uint8_t *pa
 		return;
 	}
 
-	pthread_mutex_lock(&entries_mutex);
-	bool has_audio_source = false;
-	for (size_t i = 0; i < entries.num; i++) {
-		if (entries.array[i].kind == IOS_BROADCAST_AUDIO)
-			has_audio_source = true;
-	}
-	for (size_t i = 0; i < entries.num; i++) {
-		if (entries.array[i].kind == IOS_BROADCAST_AUDIO ||
-		    (!has_audio_source && entries.array[i].kind == IOS_BROADCAST_VIDEO))
-			obs_source_output_audio(entries.array[i].source, &audio);
-	}
-	pthread_mutex_unlock(&entries_mutex);
+	uint64_t duration = util_mul_div64(frames, 1000000000ULL, header->sample_rate);
+	audio.timestamp = audio_timestamp(header, duration);
+
+	struct source_snapshot snapshot;
+	snapshot_sources(&snapshot, IOS_BROADCAST_AUDIO, true);
+	for (size_t i = 0; i < snapshot.count; i++)
+		obs_source_output_audio(snapshot.sources[i], &audio);
+	release_snapshot(&snapshot);
 }
 
 static void *client_main(void *argument)
@@ -345,9 +453,31 @@ static void *client_main(void *argument)
 
 	__sync_fetch_and_add(&connected_clients, 1);
 
+	bool audio_channel = false;
+	bool first = true;
+
 	while (server_running && read_all(fd, &header, sizeof(header))) {
 		if (header.magic != OBS_BROADCAST_MAGIC || header.payload > 64u * 1024u * 1024u)
 			break;
+
+		if (first) {
+			first = false;
+			if (header.type == OBS_BROADCAST_HELLO && header.role == OBS_BROADCAST_ROLE_AUDIO) {
+				audio_channel = true;
+				audio_expected_ns = 0;
+				audio_last_sequence = 0;
+				int previous = __sync_lock_test_and_set(&active_audio_client, fd);
+				if (previous >= 0 && previous != fd)
+					shutdown(previous, SHUT_RDWR);
+			} else {
+				int previous = __sync_lock_test_and_set(&active_client, fd);
+				if (previous >= 0 && previous != fd)
+					shutdown(previous, SHUT_RDWR);
+			}
+		}
+
+		if (header.type == OBS_BROADCAST_HELLO)
+			continue;
 
 		if (header.type == OBS_BROADCAST_VIDEO && (header.format & OBS_BROADCAST_FORMAT_SURFACE)) {
 			uint8_t ack = deliver_surface(&header, &rotated) ? 1 : 0;
@@ -374,7 +504,10 @@ static void *client_main(void *argument)
 	}
 
 	__sync_fetch_and_sub(&connected_clients, 1);
-	__sync_bool_compare_and_swap(&active_client, fd, -1);
+	if (audio_channel)
+		__sync_bool_compare_and_swap(&active_audio_client, fd, -1);
+	else
+		__sync_bool_compare_and_swap(&active_client, fd, -1);
 	close(fd);
 	bfree(payload_buffer);
 	bfree(rotated.data);
@@ -419,20 +552,13 @@ static void *server_main(void *unused)
 			setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 			setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 
-			int previous = active_client;
-			if (previous >= 0)
-				shutdown(previous, SHUT_RDWR);
-			active_client = client;
-
 			pthread_attr_t attributes;
 			pthread_attr_init(&attributes);
 			pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
 
 			pthread_t thread;
-			if (pthread_create(&thread, &attributes, client_main, (void *)(intptr_t)client) != 0) {
-				__sync_bool_compare_and_swap(&active_client, client, -1);
+			if (pthread_create(&thread, &attributes, client_main, (void *)(intptr_t)client) != 0)
 				close(client);
-			}
 			pthread_attr_destroy(&attributes);
 		}
 

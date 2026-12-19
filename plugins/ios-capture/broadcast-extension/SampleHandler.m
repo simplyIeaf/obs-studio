@@ -9,20 +9,28 @@
 #include <netinet/tcp.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "../ios-broadcast-protocol.h"
 #include "../ios-surface.h"
 
-#define MAX_PENDING_AUDIO 48
+#define MAX_PENDING_AUDIO 128
 
 @interface SampleHandler : RPBroadcastSampleHandler
 @end
 
 @implementation SampleHandler {
 	dispatch_queue_t _queue;
+	dispatch_queue_t _audioQueue;
 	int _fd;
+	int _audioFd;
+	CFAbsoluteTime _lastAudioAttempt;
+	uint32_t _videoSequence;
+	uint32_t _audioSequence;
+	uint64_t _lastAudioEnd;
+	BOOL _audioDiscontinuity;
 	CFAbsoluteTime _lastAttempt;
 	_Atomic int _connected;
 	_Atomic int _busy;
@@ -38,7 +46,13 @@
 - (void)broadcastStartedWithSetupInfo:(NSDictionary<NSString *, NSObject *> *)setupInfo
 {
 	_fd = -1;
+	_audioFd = -1;
 	_lastAttempt = 0;
+	_lastAudioAttempt = 0;
+	_videoSequence = 0;
+	_audioSequence = 0;
+	_lastAudioEnd = 0;
+	_audioDiscontinuity = YES;
 	atomic_store(&_connected, 0);
 	atomic_store(&_busy, 0);
 	atomic_store(&_pendingAudio, 0);
@@ -47,6 +61,9 @@
 	_queue = dispatch_queue_create("com.obsproject.studio.broadcast.send",
 				       dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
 									       QOS_CLASS_USER_INITIATED, 0));
+	_audioQueue = dispatch_queue_create("com.obsproject.studio.broadcast.audio",
+					    dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+										    QOS_CLASS_USER_INTERACTIVE, 0));
 }
 
 - (void)broadcastFinished
@@ -61,6 +78,15 @@
 		});
 	}
 
+	if (_audioQueue) {
+		dispatch_sync(_audioQueue, ^{
+			if (self->_audioFd >= 0) {
+				close(self->_audioFd);
+				self->_audioFd = -1;
+			}
+		});
+	}
+
 	if (_inflight) {
 		CVPixelBufferRelease(_inflight);
 		_inflight = NULL;
@@ -71,14 +97,11 @@
 	_frameCapacity = 0;
 }
 
-- (BOOL)openConnection
+- (int)connectWithRole:(uint32_t)role
 {
-	if (_fd >= 0)
-		return YES;
-
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
-		return NO;
+		return -1;
 
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
@@ -88,14 +111,14 @@
 
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
 		close(fd);
-		return NO;
+		return -1;
 	}
 
 	int one = 1;
 	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 
-	int buffer = 2 * 1024 * 1024;
+	int buffer = role == OBS_BROADCAST_ROLE_AUDIO ? 512 * 1024 : 2 * 1024 * 1024;
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer));
 
 	struct timeval timeout = {.tv_sec = 1, .tv_usec = 0};
@@ -104,9 +127,74 @@
 	struct timeval ackTimeout = {.tv_sec = 0, .tv_usec = 300000};
 	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &ackTimeout, sizeof(ackTimeout));
 
+	struct obs_broadcast_header hello;
+	memset(&hello, 0, sizeof(hello));
+	hello.magic = OBS_BROADCAST_MAGIC;
+	hello.type = OBS_BROADCAST_HELLO;
+	hello.role = role;
+	if (send(fd, &hello, sizeof(hello), 0) != (ssize_t)sizeof(hello)) {
+		close(fd);
+		return -1;
+	}
+
+	return fd;
+}
+
+- (BOOL)openConnection
+{
+	if (_fd >= 0)
+		return YES;
+
+	int fd = [self connectWithRole:OBS_BROADCAST_ROLE_VIDEO];
+	if (fd < 0)
+		return NO;
+
 	_fd = fd;
 	atomic_store(&_connected, 1);
 	return YES;
+}
+
+- (BOOL)openAudioConnection
+{
+	if (_audioFd >= 0)
+		return YES;
+
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - _lastAudioAttempt < 0.5)
+		return NO;
+	_lastAudioAttempt = now;
+
+	int fd = [self connectWithRole:OBS_BROADCAST_ROLE_AUDIO];
+	if (fd < 0)
+		return NO;
+
+	_audioFd = fd;
+	_audioDiscontinuity = YES;
+	return YES;
+}
+
+- (BOOL)sendAudioAll:(const void *)data length:(size_t)length
+{
+	const uint8_t *cursor = data;
+
+	while (length > 0) {
+		ssize_t sent = send(_audioFd, cursor, length, 0);
+		if (sent <= 0) {
+			close(_audioFd);
+			_audioFd = -1;
+			_audioDiscontinuity = YES;
+			return NO;
+		}
+		cursor += sent;
+		length -= (size_t)sent;
+	}
+
+	return YES;
+}
+
+- (uint64_t)hostTimeNs
+{
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
 - (void)dropConnection
@@ -331,10 +419,21 @@
 	});
 }
 
+- (void)stampVideoHeader
+{
+	uint64_t sendTime = [self hostTimeNs];
+	_frameHeader.send_low = (uint32_t)(sendTime & 0xFFFFFFFFu);
+	_frameHeader.send_high = (uint32_t)(sendTime >> 32);
+	_frameHeader.sequence = ++_videoSequence;
+	_frameHeader.role = OBS_BROADCAST_ROLE_VIDEO;
+}
+
 - (void)transmitSurface
 {
 	if (_fd < 0 && ![self openConnection])
 		return;
+
+	[self stampVideoHeader];
 
 	if (![self sendAll:&_frameHeader length:sizeof(_frameHeader)])
 		return;
@@ -353,22 +452,39 @@
 	if (_fd < 0 && ![self openConnection])
 		return;
 
+	[self stampVideoHeader];
+
 	if ([self sendAll:&_frameHeader length:sizeof(_frameHeader)])
 		[self sendAll:_frame length:_framePayload];
 }
 
-- (void)transmitPacket:(NSData *)packet
+- (void)transmitAudioPacket:(NSMutableData *)packet
 {
-	if (_fd < 0 && ![self openConnection])
+	if (_audioFd < 0 && ![self openAudioConnection])
 		return;
 
-	[self sendAll:packet.bytes length:packet.length];
+	struct obs_broadcast_header *header = packet.mutableBytes;
+	uint64_t sendTime = [self hostTimeNs];
+	header->send_low = (uint32_t)(sendTime & 0xFFFFFFFFu);
+	header->send_high = (uint32_t)(sendTime >> 32);
+	header->sequence = ++_audioSequence;
+	header->role = OBS_BROADCAST_ROLE_AUDIO;
+	if (_audioDiscontinuity) {
+		header->flags |= OBS_BROADCAST_FLAG_DISCONTINUITY;
+		_audioDiscontinuity = NO;
+	}
+
+	[self sendAudioAll:packet.bytes length:packet.length];
 }
 
 - (void)handleAudio:(CMSampleBufferRef)sampleBuffer
 {
-	if (!atomic_load(&_connected) || atomic_load(&_pendingAudio) >= MAX_PENDING_AUDIO)
+	if (atomic_load(&_pendingAudio) >= MAX_PENDING_AUDIO) {
+		dispatch_async(_audioQueue, ^{
+			self->_audioDiscontinuity = YES;
+		});
 		return;
+	}
 
 	CMFormatDescriptionRef description = CMSampleBufferGetFormatDescription(sampleBuffer);
 	const AudioStreamBasicDescription *asbd =
@@ -433,14 +549,17 @@
 	uint64_t audioTime = [self timestampNs:sampleBuffer];
 	header.timestamp_low = (uint32_t)(audioTime & 0xFFFFFFFFu);
 	header.timestamp_high = (uint32_t)(audioTime >> 32);
+	uint64_t durationNs = header.sample_rate ? (uint64_t)header.frames * 1000000000ULL / header.sample_rate : 0;
+	header.duration_low = (uint32_t)(durationNs & 0xFFFFFFFFu);
+	header.duration_high = (uint32_t)(durationNs >> 32);
 	memcpy(bytes, &header, sizeof(header));
 
 	if (contiguous)
 		CFRelease(contiguous);
 
 	atomic_fetch_add(&_pendingAudio, 1);
-	dispatch_async(_queue, ^{
-		[self transmitPacket:packet];
+	dispatch_async(_audioQueue, ^{
+		[self transmitAudioPacket:packet];
 		atomic_fetch_sub(&self->_pendingAudio, 1);
 	});
 }

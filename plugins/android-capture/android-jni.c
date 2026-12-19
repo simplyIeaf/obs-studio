@@ -49,6 +49,16 @@ static void detach(bool attached)
 		(*java_vm)->DetachCurrentThread(java_vm);
 }
 
+JNIEnv *android_jni_env(bool *attached)
+{
+	return attach(attached);
+}
+
+void android_jni_env_release(bool attached)
+{
+	detach(attached);
+}
+
 static void call_void(const char *name)
 {
 	bool attached;
@@ -280,7 +290,7 @@ JNIEXPORT jobject JNICALL Java_com_obsproject_studio_ObsCapture_nativeCreateSurf
 										    jint width, jint height)
 {
 	UNUSED_PARAMETER(cls);
-	ANativeWindow *window = android_screen_resize(width, height);
+	ANativeWindow *window = android_screen_resize(env, width, height);
 	return window ? ANativeWindow_toSurface(env, window) : NULL;
 }
 

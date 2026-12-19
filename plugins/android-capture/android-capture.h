@@ -18,7 +18,9 @@ bool android_jni_has_permission(bool camera);
 void android_jni_ask_permission(bool camera);
 void android_camera_permission_granted(void);
 
-ANativeWindow *android_screen_resize(int width, int height);
+ANativeWindow *android_screen_resize(JNIEnv *env, int width, int height);
+JNIEnv *android_jni_env(bool *attached);
+void android_jni_env_release(bool attached);
 
 void android_browser_frame(int64_t id, const uint8_t *data, uint32_t width, uint32_t height);
 void android_jni_browser_apply(bool create, int64_t id, const char *url, const char *css, int width, int height,

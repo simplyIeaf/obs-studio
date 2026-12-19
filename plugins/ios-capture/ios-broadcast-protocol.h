@@ -9,7 +9,15 @@
 enum obs_broadcast_type {
 	OBS_BROADCAST_VIDEO = 1,
 	OBS_BROADCAST_AUDIO = 2,
+	OBS_BROADCAST_HELLO = 3,
 };
+
+enum obs_broadcast_role {
+	OBS_BROADCAST_ROLE_VIDEO = 1,
+	OBS_BROADCAST_ROLE_AUDIO = 2,
+};
+
+#define OBS_BROADCAST_FLAG_DISCONTINUITY 0x80000000u
 
 enum obs_broadcast_video_format {
 	OBS_BROADCAST_FORMAT_BGRA = 1,
@@ -43,4 +51,10 @@ struct obs_broadcast_header {
 	uint32_t orientation;
 	uint32_t timestamp_low;
 	uint32_t timestamp_high;
+	uint32_t send_low;
+	uint32_t send_high;
+	uint32_t duration_low;
+	uint32_t duration_high;
+	uint32_t sequence;
+	uint32_t role;
 };
