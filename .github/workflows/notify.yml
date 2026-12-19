@@ -1,0 +1,67 @@
+name: Notify Discord
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Notify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Notify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          REPOSITORY: ${{ github.event.repository.name }}
+          REPOSITORY_URL: ${{ github.event.repository.html_url }}
+          BRANCH: ${{ github.ref_name }}
+          COMMITS: ${{ toJson(github.event.commits) }}
+        run: |
+          echo "$COMMITS" | jq -c '.[]' | while read -r commit; do
+            MESSAGE=$(echo "$commit" | jq -r '.message | split("\n")[0]')
+            URL=$(echo "$commit" | jq -r '.url')
+            SHA=$(echo "$commit" | jq -r '.id | .[0:7]')
+            AUTHOR_NAME=$(echo "$commit" | jq -r '.author.name')
+            COMMIT_SHA=$(echo "$commit" | jq -r '.id')
+
+            AUTHOR=$(curl -fsS \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${COMMIT_SHA}" \
+              | jq -r '.author.login // empty') || AUTHOR=""
+
+            AUTHOR=${AUTHOR:-$AUTHOR_NAME}
+
+            jq -n \
+              --arg repo "$REPOSITORY" \
+              --arg repo_url "$REPOSITORY_URL" \
+              --arg branch "$BRANCH" \
+              --arg avatar "https://upload.wikimedia.org/wikipedia/commons/1/13/OBS_Studio_logo.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=original" \
+              --arg message "$MESSAGE" \
+              --arg author "$AUTHOR" \
+              --arg sha "$SHA" \
+              --arg url "$URL" \
+              '{
+                embeds: [{
+                  author: {
+                    name: $repo,
+                    url: $repo_url,
+                    icon_url: $avatar
+                  },
+                  title: ("[" + $branch + "] " + $message),
+                  description: ("[`\($sha)`](\($url)) by " + $author),
+                  color: 5793266
+                }]
+              }' > payload.json
+
+            curl --fail-with-body -sS \
+              -H "Content-Type: application/json" \
+              -d @payload.json \
+              "$DISCORD_WEBHOOK"
+
+            sleep 1
+          done
