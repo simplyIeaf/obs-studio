@@ -44,6 +44,32 @@ static size_t string_write(char *ptr, size_t size, size_t nmemb, string &str)
 	return total;
 }
 
+#ifdef OBS_IOS
+#include <CoreFoundation/CoreFoundation.h>
+
+static std::string ios_ca_bundle_path()
+{
+	std::string result;
+	char buffer[2048];
+	CFBundleRef bundle = CFBundleGetMainBundle();
+	CFURLRef res_url = bundle ? CFBundleCopyResourcesDirectoryURL(bundle) : nullptr;
+	CFURLRef abs_url = res_url ? CFURLCopyAbsoluteURL(res_url) : nullptr;
+	CFStringRef path = abs_url ? CFURLCopyFileSystemPath(abs_url, kCFURLPOSIXPathStyle) : nullptr;
+
+	if (path && CFStringGetCString(path, buffer, sizeof(buffer), kCFStringEncodingUTF8))
+		result = std::string(buffer) + "/obs/cacert.pem";
+
+	if (path)
+		CFRelease(path);
+	if (abs_url)
+		CFRelease(abs_url);
+	if (res_url)
+		CFRelease(res_url);
+
+	return result;
+}
+#endif
+
 void RemoteTextThread::run()
 {
 	char error[CURL_ERROR_SIZE];
@@ -81,6 +107,11 @@ void RemoteTextThread::run()
 		curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, string_write);
 		curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &str);
 		curl_obs_set_revoke_setting(curl.get());
+#ifdef OBS_IOS
+		const std::string ca_bundle = ios_ca_bundle_path();
+		if (!ca_bundle.empty())
+			curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca_bundle.c_str());
+#endif
 
 		if (timeoutSec) {
 			curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeoutSec);

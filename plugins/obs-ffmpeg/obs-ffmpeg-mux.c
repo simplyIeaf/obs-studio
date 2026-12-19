@@ -526,6 +526,10 @@ void ffmpeg_mux_stop(void *data, uint64_t ts)
 		stream->stop_ts = (int64_t)ts / 1000LL;
 		os_atomic_set_bool(&stream->stopping, true);
 		os_atomic_set_bool(&stream->capturing, false);
+#ifdef __ANDROID__
+		if (ts == 0 && active(stream))
+			deactivate(stream, 0);
+#endif
 	}
 }
 

@@ -87,6 +87,8 @@ public final class ObsCapture {
             public void onDisplayChanged(int id) {
                 if (id == Display.DEFAULT_DISPLAY) {
                     resize();
+                    handler.postDelayed(ObsCapture::resize, 400);
+                    handler.postDelayed(ObsCapture::resize, 1500);
                 }
             }
         }, handler);
@@ -247,6 +249,13 @@ public final class ObsCapture {
         projection = value;
         projection.registerCallback(new MediaProjection.Callback() {
             @Override
+            public void onCapturedContentResize(int contentWidth, int contentHeight) {
+                if (projection == value && videoActive && contentWidth > 0 && contentHeight > 0) {
+                    resizeTo(captureSize(contentWidth, contentHeight));
+                }
+            }
+
+            @Override
             public void onStop() {
                 if (projection != value) {
                     return;
@@ -266,11 +275,15 @@ public final class ObsCapture {
     }
 
     private static int[] captureSize(DisplayMetrics current) {
+        return captureSize(current.widthPixels, current.heightPixels);
+    }
+
+    private static int[] captureSize(int pixelsWide, int pixelsHigh) {
         int limit = nativeCaptureLimit();
-        int longEdge = Math.max(current.widthPixels, current.heightPixels);
+        int longEdge = Math.max(pixelsWide, pixelsHigh);
         float scale = limit > 0 && longEdge > limit ? (float) limit / longEdge : 1f;
-        int w = Math.max(2, Math.round(current.widthPixels * scale) & ~1);
-        int h = Math.max(2, Math.round(current.heightPixels * scale) & ~1);
+        int w = Math.max(2, Math.round(pixelsWide * scale) & ~1);
+        int h = Math.max(2, Math.round(pixelsHigh * scale) & ~1);
         return new int[] {w, h};
     }
 
@@ -308,8 +321,11 @@ public final class ObsCapture {
     }
 
     private static void startDisplay() {
+        startDisplay(captureSize(metrics()));
+    }
+
+    private static void startDisplay(int[] size) {
         DisplayMetrics current = metrics();
-        int[] size = captureSize(current);
         width = size[0];
         height = size[1];
 
@@ -333,14 +349,20 @@ public final class ObsCapture {
             return;
         }
 
-        DisplayMetrics current = metrics();
-        int[] size = captureSize(current);
+        resizeTo(captureSize(metrics()));
+    }
+
+    private static void resizeTo(int[] size) {
+        if (!videoActive || virtualDisplay == null) {
+            return;
+        }
+
         if (size[0] == width && size[1] == height) {
             return;
         }
 
         virtualDisplay.setSurface(null);
-        startDisplay();
+        startDisplay(size);
     }
 
     private static void stopAudioThread() {

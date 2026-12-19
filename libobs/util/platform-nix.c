@@ -14,6 +14,9 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include <stdio.h>
 #include <errno.h>
 #include <sys/types.h>
@@ -67,6 +70,19 @@ void *os_dlopen(const char *path)
 
 	if (!path)
 		return NULL;
+
+#if defined(__APPLE__) && TARGET_OS_IOS
+	{
+		const char *slash = strrchr(path, '/');
+		const char *base = slash ? slash + 1 : path;
+		if (strstr(path, ".app/") && !strchr(base, '.')) {
+			void *self = dlopen(NULL, RTLD_NOW);
+			if (!self)
+				blog(LOG_ERROR, "os_dlopen(%s): %s\n", path, dlerror());
+			return self;
+		}
+	}
+#endif
 
 	dstr_init_copy(&dylib_name, path);
 #ifdef __APPLE__
