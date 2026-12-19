@@ -1,4 +1,4 @@
-name: Notify Discord
+name: Notify Commits
 
 on:
   push:
@@ -14,12 +14,15 @@ jobs:
     steps:
       - name: Notify
         env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: "1583656581038473317"
           GH_TOKEN: ${{ github.token }}
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           REPOSITORY: ${{ github.event.repository.name }}
           REPOSITORY_URL: ${{ github.event.repository.html_url }}
           BRANCH: ${{ github.ref_name }}
           COMMITS: ${{ toJson(github.event.commits) }}
+          AVATAR: https://upload.wikimedia.org/wikipedia/commons/1/13/OBS_Studio_logo.png
+
         run: |
           echo "$COMMITS" | jq -c '.[]' | while read -r commit; do
             MESSAGE=$(echo "$commit" | jq -r '.message | split("\n")[0]')
@@ -40,11 +43,11 @@ jobs:
               --arg repo "$REPOSITORY" \
               --arg repo_url "$REPOSITORY_URL" \
               --arg branch "$BRANCH" \
-              --arg avatar "https://upload.wikimedia.org/wikipedia/commons/1/13/OBS_Studio_logo.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=original" \
               --arg message "$MESSAGE" \
               --arg author "$AUTHOR" \
               --arg sha "$SHA" \
               --arg url "$URL" \
+              --arg avatar "$AVATAR" \
               '{
                 embeds: [{
                   author: {
@@ -53,15 +56,17 @@ jobs:
                     icon_url: $avatar
                   },
                   title: ("[" + $branch + "] " + $message),
-                  description: ("[`\($sha)`](\($url)) by " + $author),
+                  description: ("[`" + $sha + "`](" + $url + ") by " + $author),
                   color: 5793266
                 }]
               }' > payload.json
 
             curl --fail-with-body -sS \
+              -X POST \
+              -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
               -H "Content-Type: application/json" \
               -d @payload.json \
-              "$DISCORD_WEBHOOK"
+              "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"
 
             sleep 1
           done
