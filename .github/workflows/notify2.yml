@@ -1,0 +1,67 @@
+name: Notify Releases
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Notify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Notify
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: "1583659413380669530"
+          REPOSITORY: ${{ github.event.repository.name }}
+          REPOSITORY_URL: ${{ github.event.repository.html_url }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          PUBLISHED_AT: ${{ github.event.release.published_at }}
+          AVATAR: https://upload.wikimedia.org/wikipedia/commons/1/13/OBS_Studio_logo.png
+
+        run: |
+          DESCRIPTION=$(printf '%s' "$RELEASE_BODY" | \
+            sed -n '/^[[:space:]]*[-*•][[:space:]]*/p' | \
+            head -n 5)
+
+          DESCRIPTION="${DESCRIPTION:-No release description provided.}"
+
+          jq -n \
+            --arg repo "$REPOSITORY" \
+            --arg repo_url "$REPOSITORY_URL" \
+            --arg tag "$RELEASE_TAG" \
+            --arg description "$DESCRIPTION" \
+            --arg url "$RELEASE_URL" \
+            --arg timestamp "$PUBLISHED_AT" \
+            --arg avatar "$AVATAR" \
+            '{
+              content: "<@&12345>",
+              allowed_mentions: {
+                roles: ["12345"]
+              },
+              embeds: [{
+                author: {
+                  name: $repo,
+                  url: $repo_url,
+                  icon_url: $avatar
+                },
+                title: $tag,
+                url: $url,
+                description: $description,
+                color: 5793266,
+                timestamp: $timestamp
+              }]
+            }' > payload.json
+
+          curl --fail-with-body -sS \
+            -X POST \
+            -H "Authorization: Bot $DISCORD_BOT_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d @payload.json \
+            "https://discord.com/api/v10/channels/$DISCORD_CHANNEL_ID/messages"
