@@ -41,9 +41,9 @@ jobs:
             --arg timestamp "$PUBLISHED_AT" \
             --arg avatar "$AVATAR" \
             '{
-              content: "<@&12345>",
+              content: "<@&1583666307109490830>",
               allowed_mentions: {
-                roles: ["12345"]
+                roles: ["1583666307109490830"]
               },
               embeds: [{
                 author: {
