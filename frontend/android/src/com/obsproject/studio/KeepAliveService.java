@@ -92,4 +92,13 @@ public class KeepAliveService extends Service {
         releaseLocks();
         super.onDestroy();
     }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        stopForeground(true);
+        stopSelf();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                () -> android.os.Process.killProcess(android.os.Process.myPid()), 1500);
+        super.onTaskRemoved(rootIntent);
+    }
 }

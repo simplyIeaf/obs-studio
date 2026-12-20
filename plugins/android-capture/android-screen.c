@@ -1,5 +1,6 @@
 #include "android-capture.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
@@ -39,6 +40,19 @@ struct gpu_state {
 static struct gpu_state gpu;
 static bool gpu_active;
 static volatile bool gpu_flip;
+static atomic_int frame_pending;
+static atomic_uint frames_signalled;
+static uint64_t stats_start_ns;
+static uint32_t stats_rendered;
+static uint64_t stats_age_sum_ns;
+static uint64_t stats_age_max_ns;
+static uint32_t stats_signalled_base;
+
+void android_screen_frame_available(void)
+{
+	atomic_store(&frame_pending, 1);
+	atomic_fetch_add(&frames_signalled, 1);
+}
 static volatile int32_t frame_width;
 static volatile int32_t frame_height;
 
@@ -281,33 +295,9 @@ static void gpu_release(void)
 
 static bool gpu_create(JNIEnv *env, int width, int height)
 {
-	jclass cls = (*env)->FindClass(env, "android/graphics/SurfaceTexture");
-	if (!cls) {
-		(*env)->ExceptionClear(env);
+	jobject local = android_jni_create_texture(env, width, height);
+	if (!local)
 		return false;
-	}
-
-	jmethodID constructor = (*env)->GetMethodID(env, cls, "<init>", "(Z)V");
-	jmethodID set_size = (*env)->GetMethodID(env, cls, "setDefaultBufferSize", "(II)V");
-	if (!constructor || !set_size) {
-		(*env)->ExceptionClear(env);
-		(*env)->DeleteLocalRef(env, cls);
-		return false;
-	}
-
-	jobject local = (*env)->NewObject(env, cls, constructor, JNI_FALSE);
-	(*env)->DeleteLocalRef(env, cls);
-	if (!local || (*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		return false;
-	}
-
-	(*env)->CallVoidMethod(env, local, set_size, width, height);
-	if ((*env)->ExceptionCheck(env)) {
-		(*env)->ExceptionClear(env);
-		(*env)->DeleteLocalRef(env, local);
-		return false;
-	}
 
 	gpu.texture_object = (*env)->NewGlobalRef(env, local);
 	gpu.texture = ASurfaceTexture_fromSurfaceTexture(env, local);
@@ -421,6 +411,10 @@ static void gpu_update(void)
 	if (!gpu_attach())
 		return;
 
+	if (gpu.has_frame && !atomic_exchange(&frame_pending, 0))
+		return;
+	atomic_store(&frame_pending, 0);
+
 	if (ASurfaceTexture_updateTexImage(gpu.texture) != 0) {
 		ASurfaceTexture_detachFromGLContext(gpu.texture);
 		gpu.attached = false;
@@ -434,6 +428,30 @@ static void gpu_update(void)
 	int64_t timestamp = ASurfaceTexture_getTimestamp(gpu.texture);
 	if (!timestamp || (timestamp == gpu.last_timestamp && gpu.has_frame))
 		return;
+
+	const uint64_t now_ns = os_gettime_ns();
+	const uint64_t captured_ns = (uint64_t)timestamp;
+	const uint64_t age_ns = now_ns > captured_ns ? now_ns - captured_ns : 0;
+	stats_rendered++;
+	stats_age_sum_ns += age_ns;
+	if (age_ns > stats_age_max_ns)
+		stats_age_max_ns = age_ns;
+	if (!stats_start_ns) {
+		stats_start_ns = now_ns;
+		stats_signalled_base = atomic_load(&frames_signalled);
+	} else if (now_ns - stats_start_ns >= 10000000000ULL) {
+		uint32_t signalled = atomic_load(&frames_signalled) - stats_signalled_base;
+		blog(LOG_INFO,
+		     "[android-capture] screen: %u frames produced, %u rendered, capture age avg %llu ms max %llu ms",
+		     signalled, stats_rendered,
+		     (unsigned long long)(stats_rendered ? stats_age_sum_ns / stats_rendered / 1000000ULL : 0),
+		     (unsigned long long)(stats_age_max_ns / 1000000ULL));
+		stats_start_ns = now_ns;
+		stats_signalled_base = atomic_load(&frames_signalled);
+		stats_rendered = 0;
+		stats_age_sum_ns = 0;
+		stats_age_max_ns = 0;
+	}
 
 	int32_t width = frame_width;
 	int32_t height = frame_height;

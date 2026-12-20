@@ -18,11 +18,11 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
         NSString *moduleName = [NSString stringWithUTF8String:name];
         NSString *binPath = [NSString stringWithFormat:@"%@/lib%@.dylib", frameworks, moduleName];
         if ([moduleName isEqualToString:@"obs-websocket"]) {
-            binPath = [bundle executablePath];
+            binPath = @"static:obs-websocket";
         }
         NSString *dataPath = [NSString stringWithFormat:@"%@/obs/obs-modules/core/%@", resources, moduleName];
 
-        if (![[NSFileManager defaultManager] fileExistsAtPath:binPath]) {
+        if (![binPath hasPrefix:@"static:"] && ![[NSFileManager defaultManager] fileExistsAtPath:binPath]) {
             blog(LOG_ERROR, "Core Module %s required but missing!", name);
             continue;
         }

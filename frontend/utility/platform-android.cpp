@@ -4,6 +4,9 @@
 #include <obs-android.h>
 
 #include <util/bmem.h>
+#include <util/platform.h>
+
+#include <string.h>
 
 #include <QJniObject>
 #include <QLocale>
@@ -13,6 +16,23 @@
 
 using std::string;
 using std::vector;
+
+void SetUploadNetworkPolicy(const char *mode)
+{
+	int policy = OS_NETWORK_WIFI;
+	if (mode && strcmp(mode, "auto") == 0)
+		policy = OS_NETWORK_AUTO;
+	else if (mode && strcmp(mode, "cellular") == 0)
+		policy = OS_NETWORK_CELLULAR;
+
+	os_network_set_policy(policy);
+	QJniObject::callStaticMethod<void>("com/obsproject/studio/ObsCapture", "setUploadMode", "(I)V", (jint)policy);
+}
+
+bool NetworkHasCellular()
+{
+	return QJniObject::callStaticMethod<jboolean>("com/obsproject/studio/ObsCapture", "hasCellular", "()Z");
+}
 
 bool GetDataFilePath(const char *data, string &output)
 {

@@ -105,6 +105,7 @@ struct rtmp_stream {
 	uint64_t stats_bytes;
 	int stats_dropped;
 	bool stall_reported;
+	long network_changes_seen;
 
 #ifdef TEST_FRAMEDROPS
 	struct deque droptest_info;

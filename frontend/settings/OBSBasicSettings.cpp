@@ -31,6 +31,7 @@
 #include <utility/BaseLexer.hpp>
 #include <utility/FFmpegCodec.hpp>
 #include <utility/FFmpegFormat.hpp>
+#include <utility/platform.hpp>
 #include <utility/SettingsEventFilter.hpp>
 #ifdef YOUTUBE_ENABLED
 #include <utility/YoutubeApiWrappers.hpp>
@@ -572,6 +573,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->processPriority,      COMBO_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->confirmOnExit,        CHECK_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->bindToIP,             COMBO_CHANGED,  ADV_CHANGED);
+	HookWidget(ui->uploadNetwork,        COMBO_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->ipFamily,             COMBO_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->enableNewSocketLoop,  CHECK_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->enableLowLatencyMode, CHECK_CHANGED,  ADV_CHANGED);
@@ -845,6 +847,16 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 
 		ui->ipFamily->addItem(QT_UTF8(name), val);
 	}
+
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	ui->uploadNetwork->addItem(QTStr("Basic.Settings.Advanced.Network.Upload.Auto"), "auto");
+	ui->uploadNetwork->addItem(QTStr("Basic.Settings.Advanced.Network.Upload.WiFi"), "wifi");
+	if (NetworkHasCellular())
+		ui->uploadNetwork->addItem(QTStr("Basic.Settings.Advanced.Network.Upload.Cellular"), "cellular");
+#else
+	ui->uploadNetworkLabel->setVisible(false);
+	ui->uploadNetwork->setVisible(false);
+#endif
 
 	ui->multitrackVideoNoticeBox->setVisible(false);
 
@@ -2659,6 +2671,10 @@ void OBSBasicSettings::LoadAdvancedSettings()
 		SetInvalidValue(ui->bindToIP, bindIP, bindIP);
 	}
 
+	const char *uploadNetwork = config_get_string(main->Config(), "Output", "UploadNetwork");
+	if (!SetComboByValue(ui->uploadNetwork, uploadNetwork ? uploadNetwork : "wifi"))
+		SetComboByValue(ui->uploadNetwork, "wifi");
+
 	if (obs_video_active()) {
 		ui->advancedVideoContainer->setEnabled(false);
 	}
@@ -3338,6 +3354,10 @@ void OBSBasicSettings::SaveAdvancedSettings()
 	SaveSpinBox(ui->reconnectRetryDelay, "Output", "RetryDelay");
 	SaveSpinBox(ui->reconnectMaxRetries, "Output", "MaxRetries");
 	SaveComboData(ui->bindToIP, "Output", "BindIP");
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	SaveComboData(ui->uploadNetwork, "Output", "UploadNetwork");
+	SetUploadNetworkPolicy(config_get_string(main->Config(), "Output", "UploadNetwork"));
+#endif
 	SaveComboData(ui->ipFamily, "Output", "IPFamily");
 	SaveCheckBox(ui->autoRemux, "Video", "AutoRemux");
 	SaveCheckBox(ui->dynBitrate, "Output", "DynamicBitrate");
@@ -5817,6 +5837,10 @@ void OBSBasicSettings::UpdateAdvNetworkGroup()
 
 	ui->bindToIPLabel->setVisible(enabled);
 	ui->bindToIP->setVisible(enabled);
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	ui->uploadNetworkLabel->setVisible(true);
+	ui->uploadNetwork->setVisible(true);
+#endif
 	ui->dynBitrate->setVisible(enabled);
 	ui->ipFamilyLabel->setVisible(enabled);
 	ui->ipFamily->setVisible(enabled);

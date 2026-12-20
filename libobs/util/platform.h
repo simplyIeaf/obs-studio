@@ -177,6 +177,21 @@ EXPORT void os_breakpoint(void);
 EXPORT void os_oom(void);
 
 EXPORT int os_get_physical_cores(void);
+
+EXPORT void os_network_change_notify(void);
+EXPORT long os_network_change_count(void);
+
+enum os_network_policy {
+	OS_NETWORK_AUTO = 0,
+	OS_NETWORK_WIFI = 1,
+	OS_NETWORK_CELLULAR = 2,
+};
+
+EXPORT void os_network_set_policy(int policy);
+EXPORT int os_network_get_policy(void);
+EXPORT void os_network_set_interfaces(const char *wifi, const char *cellular);
+EXPORT bool os_network_prepare_socket(intptr_t fd, int family);
+EXPORT bool os_network_has_cellular(void);
 EXPORT int os_get_logical_cores(void);
 
 EXPORT uint64_t os_get_sys_free_size(void);

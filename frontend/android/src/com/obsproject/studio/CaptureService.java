@@ -66,4 +66,13 @@ public class CaptureService extends Service {
         }
         return START_NOT_STICKY;
     }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        stopForeground(true);
+        stopSelf();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                () -> android.os.Process.killProcess(android.os.Process.myPid()), 1500);
+        super.onTaskRemoved(rootIntent);
+    }
 }

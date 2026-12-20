@@ -113,8 +113,68 @@ void SetMacOSDarkMode(bool) {}
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#import <Network/Network.h>
+#include <util/platform.h>
 #include <QEventLoop>
 #include <QTimer>
+
+static void ObsStartNetworkMonitor(void) __attribute__((constructor));
+
+static void ObsStartNetworkMonitor(void)
+{
+    static nw_path_monitor_t monitor;
+    static bool first = true;
+    static nw_path_status_t lastStatus = nw_path_status_invalid;
+    static std::string lastWifi;
+    static std::string lastCellular;
+
+    monitor = nw_path_monitor_create();
+    nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+        __block std::string wifi;
+        __block std::string cellular;
+
+        nw_path_enumerate_interfaces(path, ^bool(nw_interface_t interface) {
+            const char *name = nw_interface_get_name(interface);
+            nw_interface_type_t type = nw_interface_get_type(interface);
+            if (name && type == nw_interface_type_wifi && wifi.empty())
+                wifi = name;
+            else if (name && type == nw_interface_type_cellular && cellular.empty())
+                cellular = name;
+            return true;
+        });
+
+        nw_path_status_t status = nw_path_get_status(path);
+        os_network_set_interfaces(wifi.empty() ? nullptr : wifi.c_str(),
+                                  cellular.empty() ? nullptr : cellular.c_str());
+
+        bool changed = !first && (status != lastStatus || wifi != lastWifi || cellular != lastCellular);
+        first = false;
+        lastStatus = status;
+        lastWifi = wifi;
+        lastCellular = cellular;
+
+        if (changed)
+            os_network_change_notify();
+    });
+    nw_path_monitor_start(monitor);
+}
+
+void SetUploadNetworkPolicy(const char *mode)
+{
+    int policy = OS_NETWORK_WIFI;
+    if (mode && strcmp(mode, "auto") == 0)
+        policy = OS_NETWORK_AUTO;
+    else if (mode && strcmp(mode, "cellular") == 0)
+        policy = OS_NETWORK_CELLULAR;
+    os_network_set_policy(policy);
+    os_network_change_notify();
+}
+
+bool NetworkHasCellular()
+{
+    return os_network_has_cellular();
+}
 
 string GetIOSPluginDirectory()
 {

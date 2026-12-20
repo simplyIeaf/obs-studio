@@ -1313,9 +1313,17 @@ static void ui_task_handler(obs_task_t task, void *param, bool wait)
 	QMetaObject::invokeMethod(App(), &OBSApp::Exec, wait ? WaitConnection() : Qt::AutoConnection, doTask);
 }
 
+#ifdef OBS_IOS
+extern "C" void obs_websocket_register_static(void);
+#endif
+
 bool OBSApp::OBSInit()
 {
 	ProfileScope("OBSApp::OBSInit");
+
+#ifdef OBS_IOS
+	obs_websocket_register_static();
+#endif
 
 	qRegisterMetaType<VoidFunc>("VoidFunc");
 

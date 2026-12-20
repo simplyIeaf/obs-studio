@@ -108,6 +108,11 @@ MacPermissionStatus CheckPermissionWithPrompt(MacPermissionType type, bool promp
 void OpenMacOSPrivacyPreferences(const char *tab);
 #endif
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+void SetUploadNetworkPolicy(const char *mode);
+bool NetworkHasCellular();
+#endif
+
 #ifdef __ANDROID__
 void AndroidAppReady();
 #endif

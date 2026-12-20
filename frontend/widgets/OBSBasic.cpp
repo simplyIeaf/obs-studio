@@ -39,6 +39,7 @@
 #include <dialogs/OBSBasicTransform.hpp>
 #include <models/SceneCollection.hpp>
 #include <settings/OBSBasicSettings.hpp>
+#include <utility/platform.hpp>
 #include <utility/QuickTransition.hpp>
 #include <utility/SceneRenameDelegate.hpp>
 #include <utility/ScreenshotObj.hpp>
@@ -751,6 +752,7 @@ bool OBSBasic::InitBasicConfigDefaults()
 	const char *default_fps = "30";
 	const uint32_t default_fps_value = 30;
 #endif
+	config_set_default_string(activeConfiguration, "Output", "UploadNetwork", "wifi");
 	config_set_default_uint(activeConfiguration, "Video", "FPSType", 0);
 	config_set_default_string(activeConfiguration, "Video", "FPSCommon", default_fps);
 	config_set_default_uint(activeConfiguration, "Video", "FPSInt", default_fps_value);
@@ -860,17 +862,6 @@ void OBSBasic::InitBasicConfigDefaults2()
 
 #ifdef OBS_IOS
 	config_set_default_int(activeConfiguration, "Audio", "AudioOffset", 10);
-
-	if (!config_get_bool(App()->GetUserConfig(), "General", "IOSStreamEncoder1")) {
-		const char *stream_encoder = config_get_string(activeConfiguration, "AdvOut", "Encoder");
-		if (stream_encoder && strstr(stream_encoder, "hevc")) {
-			config_set_string(activeConfiguration, "AdvOut", "Encoder",
-					  "com.apple.videotoolbox.videoencoder.ave.avc");
-			config_save_safe(activeConfiguration, "tmp", nullptr);
-		}
-		config_set_bool(App()->GetUserConfig(), "General", "IOSStreamEncoder1", true);
-		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
-	}
 #endif
 #endif
 
@@ -1063,6 +1054,9 @@ void OBSBasic::OBSInit()
 	}
 
 	ResetOutputs();
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	SetUploadNetworkPolicy(config_get_string(activeConfiguration, "Output", "UploadNetwork"));
+#endif
 	CreateHotkeys();
 
 	InitPrimitives();

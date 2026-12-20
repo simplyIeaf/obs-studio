@@ -509,6 +509,22 @@ EXPORT bool obs_get_audio_info2(struct obs_audio_info2 *oai2);
  */
 EXPORT int obs_open_module(obs_module_t **module, const char *path, const char *data_path);
 
+struct obs_static_module_exports {
+	bool (*load)(void);
+	void (*unload)(void);
+	void (*post_load)(void);
+	void (*set_locale)(const char *locale);
+	void (*free_locale)(void);
+	bool (*get_string)(const char *lookup_string, const char **translated_string);
+	uint32_t (*ver)(void);
+	void (*set_pointer)(obs_module_t *module);
+	const char *(*name)(void);
+	const char *(*description)(void);
+	const char *(*author)(void);
+};
+
+EXPORT void obs_register_static_module(const char *name, const struct obs_static_module_exports *exports);
+
 EXPORT bool obs_create_disabled_module(obs_module_t **module, const char *path, const char *data_path,
 				       enum obs_module_load_state state);
 

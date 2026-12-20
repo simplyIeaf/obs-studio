@@ -454,11 +454,20 @@ static bool change_file(struct mp4_output *out, struct encoder_packet *pkt)
 	return true;
 }
 
+static void mp4_output_actual_stop(struct mp4_output *out, int code);
+
 static void mp4_output_stop(void *data, uint64_t ts)
 {
 	struct mp4_output *out = data;
 	out->stop_ts = ts / 1000;
 	os_atomic_set_bool(&out->stopping, true);
+
+	if (ts == 0) {
+		pthread_mutex_lock(&out->mutex);
+		if (os_atomic_load_bool(&out->active))
+			mp4_output_actual_stop(out, 0);
+		pthread_mutex_unlock(&out->mutex);
+	}
 }
 
 static void mp4_mux_destroy_task(void *ptr)

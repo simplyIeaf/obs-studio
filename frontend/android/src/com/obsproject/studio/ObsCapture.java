@@ -19,6 +19,11 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.graphics.SurfaceTexture;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.view.Surface;
 
 import java.nio.ByteBuffer;
@@ -51,6 +56,152 @@ public final class ObsCapture {
 
     private static native int nativeCaptureLimit();
 
+    private static native void nativeFrameAvailable();
+
+    private static native void nativeNetworkChanged();
+
+    private static native void nativeNetworkState(boolean wifi, boolean cellular);
+
+    private static final int UPLOAD_AUTO = 0;
+    private static final int UPLOAD_WIFI = 1;
+    private static final int UPLOAD_CELLULAR = 2;
+
+    private static volatile int uploadMode = UPLOAD_WIFI;
+    private static Network wifiNetwork;
+    private static Network cellularNetwork;
+    private static Network boundNetwork;
+    private static ConnectivityManager.NetworkCallback wifiRequest;
+    private static ConnectivityManager.NetworkCallback cellularRequest;
+    private static final Object networkLock = new Object();
+
+    static boolean hasCellular() {
+        return context != null && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY);
+    }
+
+    static void setUploadMode(int mode) {
+        uploadMode = mode;
+        applyUploadMode();
+    }
+
+    private static ConnectivityManager.NetworkCallback transportCallback(final boolean wifi) {
+        return new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                synchronized (networkLock) {
+                    if (wifi) {
+                        wifiNetwork = network;
+                    } else {
+                        cellularNetwork = network;
+                    }
+                }
+                applyBinding();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                synchronized (networkLock) {
+                    if (wifi && network.equals(wifiNetwork)) {
+                        wifiNetwork = null;
+                    } else if (!wifi && network.equals(cellularNetwork)) {
+                        cellularNetwork = null;
+                    }
+                }
+                applyBinding();
+            }
+        };
+    }
+
+    private static void applyUploadMode() {
+        if (context == null) {
+            return;
+        }
+        ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivity == null) {
+            return;
+        }
+
+        try {
+            synchronized (networkLock) {
+                if (wifiRequest == null) {
+                    wifiRequest = transportCallback(true);
+                    connectivity.requestNetwork(new NetworkRequest.Builder()
+                            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), wifiRequest);
+                }
+
+                boolean needCellular = uploadMode != UPLOAD_WIFI && hasCellular();
+                if (needCellular && cellularRequest == null) {
+                    cellularRequest = transportCallback(false);
+                    connectivity.requestNetwork(new NetworkRequest.Builder()
+                            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cellularRequest);
+                } else if (!needCellular && cellularRequest != null) {
+                    connectivity.unregisterNetworkCallback(cellularRequest);
+                    cellularRequest = null;
+                    cellularNetwork = null;
+                }
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Upload network selection is unavailable", error);
+        }
+
+        applyBinding();
+    }
+
+    private static void applyBinding() {
+        if (context == null) {
+            return;
+        }
+        ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivity == null) {
+            return;
+        }
+
+        Network target;
+        boolean wifiAvailable;
+        boolean cellularAvailable;
+        synchronized (networkLock) {
+            wifiAvailable = wifiNetwork != null;
+            cellularAvailable = cellularNetwork != null;
+            switch (uploadMode) {
+                case UPLOAD_CELLULAR:
+                    target = cellularNetwork;
+                    break;
+                case UPLOAD_AUTO:
+                    target = wifiNetwork != null ? wifiNetwork : cellularNetwork;
+                    break;
+                default:
+                    target = wifiNetwork;
+                    break;
+            }
+        }
+
+        nativeNetworkState(wifiAvailable, cellularAvailable);
+
+        boolean changed;
+        synchronized (networkLock) {
+            changed = target != null ? !target.equals(boundNetwork) : boundNetwork != null;
+            boundNetwork = target;
+        }
+
+        try {
+            connectivity.bindProcessToNetwork(target);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not bind to the selected network", error);
+        }
+
+        if (changed) {
+            nativeNetworkChanged();
+        }
+    }
+
+    static SurfaceTexture createTexture(int textureWidth, int textureHeight) {
+        SurfaceTexture texture = new SurfaceTexture(false);
+        texture.setDefaultBufferSize(textureWidth, textureHeight);
+        texture.setOnFrameAvailableListener(source -> nativeFrameAvailable(), handler);
+        return texture;
+    }
+
     static native void nativeBrowserFrame(long id, ByteBuffer buffer, int width, int height);
 
     private static native void nativePermissionGranted(boolean camera);
@@ -72,6 +223,33 @@ public final class ObsCapture {
             return;
         }
         context = applicationContext;
+
+        try {
+            ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivity != null) {
+                connectivity.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                    private Network current;
+
+                    @Override
+                    public void onAvailable(Network network) {
+                        Network previous = current;
+                        current = network;
+                        if (previous != null && !previous.equals(network)) {
+                            nativeNetworkChanged();
+                        }
+                    }
+
+                    @Override
+                    public void onLost(Network network) {
+                        if (network.equals(current)) {
+                            current = null;
+                        }
+                    }
+                });
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Network change monitoring is unavailable", error);
+        }
 
         DisplayManager manager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         manager.registerDisplayListener(new DisplayManager.DisplayListener() {

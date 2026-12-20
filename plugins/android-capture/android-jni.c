@@ -1,6 +1,7 @@
 #include "android-capture.h"
 
 #include <obs-android.h>
+#include <util/platform.h>
 
 #include <android/native_window_jni.h>
 
@@ -292,6 +293,45 @@ JNIEXPORT jobject JNICALL Java_com_obsproject_studio_ObsCapture_nativeCreateSurf
 	UNUSED_PARAMETER(cls);
 	ANativeWindow *window = android_screen_resize(env, width, height);
 	return window ? ANativeWindow_toSurface(env, window) : NULL;
+}
+
+JNIEXPORT void JNICALL Java_com_obsproject_studio_ObsCapture_nativeNetworkChanged(JNIEnv *env, jclass cls)
+{
+	UNUSED_PARAMETER(env);
+	UNUSED_PARAMETER(cls);
+	os_network_change_notify();
+}
+
+JNIEXPORT void JNICALL Java_com_obsproject_studio_ObsCapture_nativeNetworkState(JNIEnv *env, jclass cls,
+										 jboolean wifi, jboolean cellular)
+{
+	UNUSED_PARAMETER(env);
+	UNUSED_PARAMETER(cls);
+	os_network_set_interfaces(wifi ? "wifi" : NULL, cellular ? "cellular" : NULL);
+}
+
+JNIEXPORT void JNICALL Java_com_obsproject_studio_ObsCapture_nativeFrameAvailable(JNIEnv *env, jclass cls)
+{
+	UNUSED_PARAMETER(env);
+	UNUSED_PARAMETER(cls);
+	android_screen_frame_available();
+}
+
+jobject android_jni_create_texture(JNIEnv *env, int width, int height)
+{
+	jmethodID method = (*env)->GetStaticMethodID(env, capture_class, "createTexture",
+						     "(II)Landroid/graphics/SurfaceTexture;");
+	if (!method) {
+		(*env)->ExceptionClear(env);
+		return NULL;
+	}
+
+	jobject texture = (*env)->CallStaticObjectMethod(env, capture_class, method, width, height);
+	if ((*env)->ExceptionCheck(env)) {
+		(*env)->ExceptionClear(env);
+		return NULL;
+	}
+	return texture;
 }
 
 JNIEXPORT jint JNICALL Java_com_obsproject_studio_ObsCapture_nativeCaptureLimit(JNIEnv *env, jclass cls)

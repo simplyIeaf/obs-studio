@@ -41,6 +41,12 @@
 typedef EGLBoolean (*present_time_fn)(EGLDisplay, EGLSurface, EGLnsecsANDROID);
 
 struct android_encoder {
+	uint32_t guard_skips;
+	uint64_t stat_start_ns;
+	uint32_t stat_frames;
+	uint32_t stat_skipped;
+	uint64_t stat_max_swap_ns;
+	uint64_t stat_sum_swap_ns;
 	obs_encoder_t *encoder;
 	AMediaCodec *codec;
 	bool surface_mode;
@@ -529,15 +535,20 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 	}
 
 	const uint64_t encode_ns = enc->last_encode_ns;
-	if (encode_ns && os_gettime_ns() - encode_ns > 400000000ULL)
-		return false;
-
 	const uint64_t timestamp_us = timestamp_ns / 1000;
 	const uint64_t reference = enc->last_output_us ? enc->last_output_us : enc->first_us;
 	const uint64_t allowed = enc->last_output_us ? enc->frame_us * 12 : 1000000;
 
-	if (reference && timestamp_us > reference + allowed)
-		return false;
+	const bool encoder_behind = encode_ns && os_gettime_ns() - encode_ns > 400000000ULL;
+	const bool output_behind = reference && timestamp_us > reference + allowed;
+
+	if (encoder_behind || output_behind) {
+		if (++enc->guard_skips < 20) {
+			enc->stat_skipped++;
+			return false;
+		}
+	}
+	enc->guard_skips = 0;
 
 	const GLuint source = *(GLuint *)object;
 
@@ -584,7 +595,29 @@ static bool sink_draw(void *param, gs_texture_t *texture, uint32_t width, uint32
 		glBindTexture(GL_TEXTURE_2D, 0);
 
 		enc->present_time(enc->display, enc->surface, (EGLnsecsANDROID)timestamp_ns);
+		const uint64_t swap_start = os_gettime_ns();
 		ok = eglSwapBuffers(enc->display, enc->surface);
+		const uint64_t swap_end = os_gettime_ns();
+		const uint64_t swap_ns = swap_end - swap_start;
+
+		enc->stat_frames++;
+		enc->stat_sum_swap_ns += swap_ns;
+		if (swap_ns > enc->stat_max_swap_ns)
+			enc->stat_max_swap_ns = swap_ns;
+		if (!enc->stat_start_ns)
+			enc->stat_start_ns = swap_end;
+		if (swap_end - enc->stat_start_ns >= 10000000000ULL) {
+			blog(LOG_INFO,
+			     "[android-encoder] %u frames in 10 s, %u skipped, swap avg %llu us, max %llu us",
+			     enc->stat_frames, enc->stat_skipped,
+			     (unsigned long long)(enc->stat_frames ? enc->stat_sum_swap_ns / enc->stat_frames / 1000 : 0),
+			     (unsigned long long)(enc->stat_max_swap_ns / 1000));
+			enc->stat_start_ns = swap_end;
+			enc->stat_frames = 0;
+			enc->stat_skipped = 0;
+			enc->stat_sum_swap_ns = 0;
+			enc->stat_max_swap_ns = 0;
+		}
 
 		eglMakeCurrent(previous_display, previous_draw, previous_read, previous_context);
 	} else if (fence) {

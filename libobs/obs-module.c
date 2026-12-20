@@ -143,6 +143,38 @@ int obs_module_load_metadata(struct obs_module *mod)
 	return MODULE_SUCCESS;
 }
 
+#define STATIC_MODULE_PREFIX "static:"
+#define MAX_STATIC_MODULES 8
+
+static struct {
+	const char *name;
+	struct obs_static_module_exports exports;
+} static_modules[MAX_STATIC_MODULES];
+static size_t static_module_count;
+
+void obs_register_static_module(const char *name, const struct obs_static_module_exports *exports)
+{
+	if (!name || !exports || static_module_count >= MAX_STATIC_MODULES)
+		return;
+
+	static_modules[static_module_count].name = name;
+	static_modules[static_module_count].exports = *exports;
+	static_module_count++;
+}
+
+static const struct obs_static_module_exports *find_static_module(const char *path)
+{
+	if (strncmp(path, STATIC_MODULE_PREFIX, strlen(STATIC_MODULE_PREFIX)) != 0)
+		return NULL;
+
+	const char *name = path + strlen(STATIC_MODULE_PREFIX);
+	for (size_t i = 0; i < static_module_count; i++) {
+		if (strcmp(static_modules[i].name, name) == 0)
+			return &static_modules[i].exports;
+	}
+	return NULL;
+}
+
 int obs_open_module(obs_module_t **module, const char *path, const char *data_path)
 {
 	struct obs_module mod = {0};
@@ -163,15 +195,37 @@ int obs_open_module(obs_module_t **module, const char *path, const char *data_pa
 
 	blog(LOG_DEBUG, "---------------------------------");
 
-	mod.module = os_dlopen(path);
-	if (!mod.module) {
-		blog(LOG_WARNING, "Module '%s' not loaded", path);
+	const struct obs_static_module_exports *static_exports = find_static_module(path);
+	if (strncmp(path, STATIC_MODULE_PREFIX, strlen(STATIC_MODULE_PREFIX)) == 0 && !static_exports) {
+		blog(LOG_WARNING, "Static module '%s' is not registered", path);
 		return MODULE_FAILED_TO_OPEN;
 	}
 
-	errorcode = load_module_exports(&mod, path);
-	if (errorcode != MODULE_SUCCESS)
-		return errorcode;
+	if (static_exports) {
+		mod.load = static_exports->load;
+		mod.unload = static_exports->unload;
+		mod.post_load = static_exports->post_load;
+		mod.set_locale = static_exports->set_locale;
+		mod.free_locale = static_exports->free_locale;
+		mod.get_string = static_exports->get_string;
+		mod.ver = static_exports->ver;
+		mod.set_pointer = static_exports->set_pointer;
+		mod.name = static_exports->name;
+		mod.description = static_exports->description;
+		mod.author = static_exports->author;
+		if (!mod.load || !mod.ver || !mod.set_pointer)
+			return MODULE_MISSING_EXPORTS;
+	} else {
+		mod.module = os_dlopen(path);
+		if (!mod.module) {
+			blog(LOG_WARNING, "Module '%s' not loaded", path);
+			return MODULE_FAILED_TO_OPEN;
+		}
+
+		errorcode = load_module_exports(&mod, path);
+		if (errorcode != MODULE_SUCCESS)
+			return errorcode;
+	}
 
 	/* Reject plugins compiled with a newer libobs. Patch version (lower 16-bit) is ignored. */
 	uint32_t ver = mod.ver ? mod.ver() & 0xFFFF0000 : 0;
@@ -184,7 +238,7 @@ int obs_open_module(obs_module_t **module, const char *path, const char *data_pa
 	mod.bin_path = bstrdup(path);
 	mod.file = strrchr(mod.bin_path, '/');
 	mod.file = (!mod.file) ? mod.bin_path : (mod.file + 1);
-	mod.mod_name = get_module_name(mod.file);
+	mod.mod_name = static_exports ? bstrdup(path + strlen(STATIC_MODULE_PREFIX)) : get_module_name(mod.file);
 	mod.data_path = bstrdup(data_path);
 	mod.next = obs->first_module;
 	mod.load_state = OBS_MODULE_ENABLED;

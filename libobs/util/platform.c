@@ -28,6 +28,18 @@
 #include "dstr.h"
 #include "obs.h"
 #include "threading.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 FILE *os_wfopen(const wchar_t *path, const char *mode)
 {
@@ -843,4 +855,98 @@ struct timespec *os_nstime_to_timespec(uint64_t timestamp, struct timespec *stor
 	storage->tv_sec = (time_t)secs;
 
 	return storage;
+}
+
+static volatile long network_change_counter;
+
+void os_network_change_notify(void)
+{
+	os_atomic_inc_long(&network_change_counter);
+}
+
+long os_network_change_count(void)
+{
+	return os_atomic_load_long(&network_change_counter);
+}
+
+static volatile long network_policy = OS_NETWORK_WIFI;
+static pthread_mutex_t network_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char network_wifi_name[32];
+static char network_cellular_name[32];
+
+void os_network_set_policy(int policy)
+{
+	if (policy < OS_NETWORK_AUTO || policy > OS_NETWORK_CELLULAR)
+		policy = OS_NETWORK_WIFI;
+	os_atomic_set_long(&network_policy, policy);
+}
+
+int os_network_get_policy(void)
+{
+	return (int)os_atomic_load_long(&network_policy);
+}
+
+void os_network_set_interfaces(const char *wifi, const char *cellular)
+{
+	pthread_mutex_lock(&network_mutex);
+	snprintf(network_wifi_name, sizeof(network_wifi_name), "%s", wifi ? wifi : "");
+	snprintf(network_cellular_name, sizeof(network_cellular_name), "%s", cellular ? cellular : "");
+	pthread_mutex_unlock(&network_mutex);
+}
+
+bool os_network_prepare_socket(intptr_t fd, int family)
+{
+	const int policy = os_network_get_policy();
+	char wifi[32];
+	char cellular[32];
+
+	pthread_mutex_lock(&network_mutex);
+	snprintf(wifi, sizeof(wifi), "%s", network_wifi_name);
+	snprintf(cellular, sizeof(cellular), "%s", network_cellular_name);
+	pthread_mutex_unlock(&network_mutex);
+
+	const char *chosen = NULL;
+	if (policy == OS_NETWORK_WIFI)
+		chosen = wifi[0] ? wifi : NULL;
+	else if (policy == OS_NETWORK_CELLULAR)
+		chosen = cellular[0] ? cellular : NULL;
+	else
+		chosen = wifi[0] ? wifi : (cellular[0] ? cellular : NULL);
+
+	if (!chosen)
+		return policy == OS_NETWORK_AUTO;
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	unsigned int index = if_nametoindex(chosen);
+	if (!index)
+		return policy == OS_NETWORK_AUTO;
+
+	if (family == AF_INET6)
+		return setsockopt((int)fd, IPPROTO_IPV6, IPV6_BOUND_IF, &index, sizeof(index)) == 0;
+	return setsockopt((int)fd, IPPROTO_IP, IP_BOUND_IF, &index, sizeof(index)) == 0;
+#else
+	UNUSED_PARAMETER(fd);
+	UNUSED_PARAMETER(family);
+	return true;
+#endif
+}
+
+bool os_network_has_cellular(void)
+{
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	bool found = false;
+	struct ifaddrs *list = NULL;
+	if (getifaddrs(&list) == 0) {
+		for (struct ifaddrs *item = list; item; item = item->ifa_next) {
+			if (item->ifa_name && strncmp(item->ifa_name, "pdp_ip", 6) == 0) {
+				found = true;
+				break;
+			}
+		}
+		freeifaddrs(list);
+	}
+	return found;
+#else
+	return false;
+#endif
 }

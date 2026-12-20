@@ -29,6 +29,7 @@ target_link_libraries(
     "$<LINK_LIBRARY:FRAMEWORK,CoreGraphics.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,QuartzCore.framework>"
     "$<LINK_LIBRARY:FRAMEWORK,Metal.framework>"
+    "$<LINK_LIBRARY:FRAMEWORK,Network.framework>"
 )
 
 if(TARGET obs-websocket-core)

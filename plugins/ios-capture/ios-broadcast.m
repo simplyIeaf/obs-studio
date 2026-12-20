@@ -479,6 +479,27 @@ static void *client_main(void *argument)
 		if (header.type == OBS_BROADCAST_HELLO)
 			continue;
 
+		if (header.type != OBS_BROADCAST_VIDEO && header.type != OBS_BROADCAST_AUDIO)
+			break;
+
+		if (header.type == OBS_BROADCAST_VIDEO &&
+		    (header.width > 16384 || header.height > 16384 || header.stride0 > 262144 || header.stride1 > 262144))
+			break;
+
+		if (header.type == OBS_BROADCAST_AUDIO) {
+			if (header.frames > (1u << 20) || header.channels == 0 || header.channels > 2 ||
+			    header.sample_rate < 8000 || header.sample_rate > 192000 ||
+			    (header.bits != 16 && header.bits != 32))
+				break;
+			uint64_t needed = (uint64_t)header.frames * header.channels * (header.bits / 8);
+			if (header.payload < needed)
+				break;
+		}
+
+		if (header.type == OBS_BROADCAST_VIDEO && !(header.format & OBS_BROADCAST_FORMAT_SURFACE) &&
+		    header.width && header.height && (uint64_t)header.stride0 * header.height > header.payload)
+			break;
+
 		if (header.type == OBS_BROADCAST_VIDEO && (header.format & OBS_BROADCAST_FORMAT_SURFACE)) {
 			uint8_t ack = deliver_surface(&header, &rotated) ? 1 : 0;
 			if (send(fd, &ack, 1, 0) != 1)

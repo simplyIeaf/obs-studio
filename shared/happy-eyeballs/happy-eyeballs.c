@@ -27,6 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <unistd.h>
+#define closesocket(s) close(s)
+#endif
 
 #ifdef _WIN32
 #ifdef _MSC_VER
@@ -410,6 +415,13 @@ static int launch_worker(struct happy_eyeballs_ctx *context, struct addrinfo *ad
 #endif
 	if (fd == INVALID_SOCKET) {
 		context->error = GetSockError();
+		return STATUS_FAILURE;
+	}
+
+	if (!os_network_prepare_socket((intptr_t)fd, addr->ai_family)) {
+		closesocket(fd);
+		context->error = ENETUNREACH;
+		context->error_message = "happy-eyeballs: The selected upload network is unavailable";
 		return STATUS_FAILURE;
 	}
 

@@ -20,6 +20,8 @@ void android_camera_permission_granted(void);
 
 ANativeWindow *android_screen_resize(JNIEnv *env, int width, int height);
 JNIEnv *android_jni_env(bool *attached);
+jobject android_jni_create_texture(JNIEnv *env, int width, int height);
+void android_screen_frame_available(void);
 void android_jni_env_release(bool attached);
 
 void android_browser_frame(int64_t id, const uint8_t *data, uint32_t width, uint32_t height);

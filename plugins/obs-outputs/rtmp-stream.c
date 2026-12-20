@@ -219,8 +219,10 @@ static void rtmp_stream_stop(void *data, uint64_t ts)
 
 	if (active(stream)) {
 		os_event_signal(stream->stop_event);
-		if (stream->stop_ts == 0)
+		if (stream->stop_ts == 0) {
+			shutdown(stream->rtmp.m_sb.sb_socket, 2);
 			os_sem_post(stream->send_sem);
+		}
 	} else {
 		obs_output_signal_stop(stream->output, OBS_OUTPUT_SUCCESS);
 	}
@@ -1354,6 +1356,7 @@ static bool init_connect(struct rtmp_stream *stream)
 	stream->stats_bytes = 0;
 	stream->stats_dropped = 0;
 	stream->stall_reported = false;
+	stream->network_changes_seen = os_network_change_count();
 	stream->min_priority = 0;
 	stream->got_first_packet = false;
 
@@ -1883,6 +1886,15 @@ static void rtmp_stream_data(void *data, struct encoder_packet *packet)
 			       "Network stalled: no data accepted for %llu seconds, dropping the connection to reconnect",
 			       (unsigned long long)((now_ns - stream->progress_ns) / 1000000000ULL));
 			shutdown(stream->rtmp.m_sb.sb_socket, 2);
+		}
+
+		const long network_changes = os_network_change_count();
+		if (network_changes != stream->network_changes_seen) {
+			stream->network_changes_seen = network_changes;
+			if (!stopping(stream)) {
+				do_log(LOG_WARNING, "The network connection changed, reconnecting");
+				shutdown(stream->rtmp.m_sb.sb_socket, 2);
+			}
 		}
 
 		if (!stream->stats_ns) {
