@@ -19,6 +19,7 @@
 
 #include <util/c99defs.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,34 @@ void OpenMacOSPrivacyPreferences(const char *tab);
 #if defined(__ANDROID__) || defined(OBS_IOS)
 void SetUploadNetworkPolicy(const char *mode);
 bool NetworkHasCellular();
+
+constexpr int kUIScaleMinPercent = 50;
+constexpr int kUIScaleMaxPercent = 150;
+constexpr int kUIScaleDefaultPercent = 100;
+
+inline bool &TouchTabletClass()
+{
+	static bool tablet = false;
+	return tablet;
+}
+
+inline double ComputeTouchUIScale(double longEdgeDp, double shortEdgeDp)
+{
+	if (longEdgeDp <= 0.0 || shortEdgeDp <= 0.0)
+		return 1.0;
+
+	TouchTabletClass() = shortEdgeDp >= 600.0;
+
+	const double comfortable = shortEdgeDp >= 600.0 ? 1.25 : 1.0;
+	const double fit = std::min(longEdgeDp / 900.0, shortEdgeDp / 440.0);
+	return std::max(0.5, std::min(comfortable, fit));
+}
+
+inline double ApplyUIScalePercent(double autoScale, int percent)
+{
+	percent = std::min(kUIScaleMaxPercent, std::max(kUIScaleMinPercent, percent));
+	return std::min(2.5, std::max(0.35, autoScale * percent / 100.0));
+}
 #endif
 
 #ifdef __ANDROID__

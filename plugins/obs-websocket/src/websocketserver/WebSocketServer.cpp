@@ -69,6 +69,17 @@ void WebSocketServer::ServerRunner()
 	blog(LOG_INFO, "[WebSocketServer::ServerRunner] IO thread exited.");
 }
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+extern "C" void obs_ios_remote_control_active(bool active);
+#define OBS_WS_IOS_REMOTE(active) obs_ios_remote_control_active(active)
+#endif
+#endif
+#ifndef OBS_WS_IOS_REMOTE
+#define OBS_WS_IOS_REMOTE(active) ((void)0)
+#endif
+
 void WebSocketServer::Start()
 {
 	if (_server.is_listening()) {
@@ -119,6 +130,7 @@ void WebSocketServer::Start()
 	}
 
 	_server.start_accept();
+	OBS_WS_IOS_REMOTE(true);
 
 	_serverThread = std::thread(&WebSocketServer::ServerRunner, this);
 
@@ -134,6 +146,7 @@ void WebSocketServer::Stop()
 	}
 
 	_server.stop_listening();
+	OBS_WS_IOS_REMOTE(false);
 
 	std::unique_lock<std::mutex> lock(_sessionMutex);
 	for (auto const &[hdl, session] : _sessions) {

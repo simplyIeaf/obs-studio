@@ -12,6 +12,7 @@ namespace {
 std::mutex stateMutex;
 std::function<void()> expirationHandler;
 bool live = false;
+bool remoteControl = false;
 AVAudioEngine *keepAliveEngine = nil;
 AVAudioPlayerNode *keepAlivePlayer = nil;
 id resignObserver = nil;
@@ -35,6 +36,18 @@ static bool isLive()
 {
     std::lock_guard<std::mutex> lock(stateMutex);
     return live;
+}
+
+static bool isRemoteControl()
+{
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return remoteControl;
+}
+
+static bool isBackgroundWorkNeeded()
+{
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return live || remoteControl;
 }
 
 static void startKeepAlive()
@@ -99,6 +112,13 @@ static void finishBackground()
     }
 
     stopWatchdog();
+
+    if (isRemoteControl()) {
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive)
+            obs_set_external_video_mode(false);
+        return;
+    }
+
     obs_set_external_video_mode(false);
     stopKeepAlive();
 }
@@ -129,7 +149,7 @@ static void startWatchdog()
 
 static void enterCompositor(const char *reason)
 {
-    if (!isLive() || obs_get_external_video_mode() || obs_external_video_pending())
+    if (!isBackgroundWorkNeeded() || obs_get_external_video_mode() || obs_external_video_pending())
         return;
 
     blog(LOG_INFO, "[ios-background] %s, switching to the CPU compositor", reason);
@@ -192,8 +212,35 @@ void IOSBackground::End()
     }
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        stopWatchdog();
-        obs_set_external_video_mode(false);
-        stopKeepAlive();
+        finishBackground();
     });
+}
+
+void IOSBackground::SetRemoteControl(bool active)
+{
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        remoteControl = active;
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (active) {
+            installObservers();
+            startKeepAlive();
+            if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive)
+                enterCompositor("the app is in the background with remote control enabled");
+            return;
+        }
+
+        if (!isLive()) {
+            if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive)
+                obs_set_external_video_mode(false);
+            stopKeepAlive();
+        }
+    });
+}
+
+extern "C" void obs_ios_remote_control_active(bool active)
+{
+    IOSBackground::SetRemoteControl(active);
 }

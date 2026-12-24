@@ -168,6 +168,51 @@ struct rotate_buffer {
 	size_t capacity;
 };
 
+static uint32_t fitted_width;
+static uint32_t fitted_height;
+
+static bool fit_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
+{
+	UNUSED_PARAMETER(scene);
+	const struct obs_video_info *info = param;
+	obs_source_t *source = obs_sceneitem_get_source(item);
+
+	if (source && strcmp(obs_source_get_id(source), "ios_screen_capture") == 0) {
+		struct vec2 bounds = {(float)info->base_width, (float)info->base_height};
+		struct vec2 position = {bounds.x * 0.5f, bounds.y * 0.5f};
+
+		obs_sceneitem_set_rot(item, 0.0f);
+		obs_sceneitem_set_alignment(item, 0);
+		obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
+		obs_sceneitem_set_bounds_alignment(item, 0);
+		obs_sceneitem_set_bounds(item, &bounds);
+		obs_sceneitem_set_pos(item, &position);
+	}
+
+	return true;
+}
+
+static bool fit_scene(void *param, obs_source_t *scene_source)
+{
+	obs_scene_t *scene = obs_scene_from_source(scene_source);
+	if (scene)
+		obs_scene_enum_items(scene, fit_item, param);
+	return true;
+}
+
+static void fit_to_canvas(uint32_t width, uint32_t height)
+{
+	if (width == fitted_width && height == fitted_height)
+		return;
+
+	fitted_width = width;
+	fitted_height = height;
+
+	struct obs_video_info info;
+	if (obs_get_video_info(&info))
+		obs_enum_scenes(fit_scene, &info);
+}
+
 static void output_planes(const struct obs_broadcast_header *header, uint32_t format_id, uint32_t width,
 			  uint32_t height, uint8_t *plane0, uint32_t stride0, uint8_t *plane1, uint32_t stride1)
 {
@@ -180,6 +225,8 @@ static void output_planes(const struct obs_broadcast_header *header, uint32_t fo
 		format = VIDEO_FORMAT_NV12;
 		full_range = false;
 	}
+
+	fit_to_canvas(width, height);
 
 	struct obs_source_frame frame = {0};
 	frame.width = width;
@@ -527,8 +574,11 @@ static void *client_main(void *argument)
 	__sync_fetch_and_sub(&connected_clients, 1);
 	if (audio_channel)
 		__sync_bool_compare_and_swap(&active_audio_client, fd, -1);
-	else
+	else {
 		__sync_bool_compare_and_swap(&active_client, fd, -1);
+		fitted_width = 0;
+		fitted_height = 0;
+	}
 	close(fd);
 	bfree(payload_buffer);
 	bfree(rotated.data);

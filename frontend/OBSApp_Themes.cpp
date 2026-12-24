@@ -988,7 +988,20 @@ bool OBSApp::SetTheme(const QString &name)
 		}
 	}
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	static const char *touchStyles = R"(
+QPushButton, QToolButton { min-height: 36px; }
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { min-height: 34px; }
+QScrollBar:vertical { width: 22px; }
+QScrollBar:horizontal { height: 22px; }
+QScrollBar::handle:vertical { min-height: 48px; }
+QScrollBar::handle:horizontal { min-width: 48px; }
+QTabBar::tab { min-height: 32px; }
+)";
+	const QString stylesheet = PrepareQSS(vars, contents) + QString::fromUtf8(touchStyles);
+#else
 	const QString stylesheet = PrepareQSS(vars, contents);
+#endif
 	const QPalette palette = PreparePalette(vars, defaultPalette);
 	setPalette(palette);
 	setStyleSheet(stylesheet);

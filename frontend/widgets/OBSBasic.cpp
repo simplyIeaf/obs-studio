@@ -1348,6 +1348,10 @@ void OBSBasic::OBSInit()
 	UpdatePreviewProgramIndicators();
 	OnFirstLoad();
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	UpdateMobileLayout(true);
+#endif
+
 	if (!hideWindowOnStart) {
 		activateWindow();
 	}
@@ -1861,8 +1865,12 @@ void OBSBasic::saveAll()
 		Auth::Save();
 		SaveProjectNow();
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+		SaveMobileDockState();
+#else
 		config_set_string(App()->GetUserConfig(), "BasicWindow", "DockState",
 				  saveState().toBase64().constData());
+#endif
 
 #ifdef BROWSER_AVAILABLE
 		if (cef) {

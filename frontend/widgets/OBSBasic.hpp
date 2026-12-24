@@ -335,6 +335,9 @@ protected:
 	virtual void closeEvent(QCloseEvent *event) override;
 	virtual bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
 	virtual void changeEvent(QEvent *event) override;
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	virtual void resizeEvent(QResizeEvent *event) override;
+#endif
 
 signals:
 	void mainWindowClosed();
@@ -461,7 +464,23 @@ private:
 	QPointer<OBSDock> controlsDock;
 	QPointer<OBSDock> mixerDock;
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	bool mobileLayoutReady = false;
+	bool mobileLayoutPending = false;
+	bool mobilePortrait = false;
+
+	void UpdateMobileLayout(bool useScreen = false);
+	void ApplyMobileDockLayout(bool initial);
+	void BuildMobileDockLayout(bool portrait);
+	bool MobileUsesDesktopLayout() const;
+	const char *MobileDockKey() const;
+	void SaveMobileDockState();
+#endif
+
 public:
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	inline bool MobileLayoutReady() const { return mobileLayoutReady; }
+#endif
 	void AddDockWidget(QDockWidget *dock, Qt::DockWidgetArea area, bool extraBrowser = false);
 	void RemoveDockWidget(const QString &name);
 	bool IsDockObjectNameUsed(const QString &name);

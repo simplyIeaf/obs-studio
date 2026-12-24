@@ -1317,6 +1317,23 @@ static void ui_task_handler(obs_task_t task, void *param, bool wait)
 extern "C" void obs_websocket_register_static(void);
 #endif
 
+#if defined(__ANDROID__) || defined(OBS_IOS)
+static void FinishMobileSplash(int attempts)
+{
+	OBSBasic *main = OBSBasic::Get();
+	if (main && !main->MobileLayoutReady() && attempts > 0) {
+		QTimer::singleShot(100, qApp, [attempts] { FinishMobileSplash(attempts - 1); });
+		return;
+	}
+
+#ifdef OBS_IOS
+	IOSHideSplash();
+#else
+	AndroidAppReady();
+#endif
+}
+#endif
+
 bool OBSApp::OBSInit()
 {
 	ProfileScope("OBSApp::OBSInit");
@@ -1495,11 +1512,8 @@ bool OBSApp::OBSInit()
 	}
 #endif
 
-#ifdef OBS_IOS
-	QTimer::singleShot(700, this, [] { IOSHideSplash(); });
-#endif
-#ifdef __ANDROID__
-	QTimer::singleShot(700, this, [] { AndroidAppReady(); });
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	QTimer::singleShot(700, this, [] { FinishMobileSplash(50); });
 #endif
 
 	connect(OBSBasic::Get(), &OBSBasic::mainWindowClosed, crashHandler_.get(),

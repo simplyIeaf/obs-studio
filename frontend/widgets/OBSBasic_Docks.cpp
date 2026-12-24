@@ -20,6 +20,12 @@
 #include "OBSBasic.hpp"
 
 #include <qt-wrappers.hpp>
+#include <utility/platform.hpp>
+
+#include <QResizeEvent>
+#include <QScreen>
+#include <QTabWidget>
+#include <QTimer>
 
 void setupDockAction(QDockWidget *dock)
 {
@@ -99,6 +105,11 @@ void OBSBasic::on_resetDocks_triggered(bool force)
 	resizeDocks({ui->scenesDock, ui->sourcesDock}, {sideDockWidth, sideDockWidth}, Qt::Horizontal);
 
 	activateWindow();
+
+#if defined(__ANDROID__) || defined(OBS_IOS)
+	if (mobileLayoutReady && !MobileUsesDesktopLayout())
+		BuildMobileDockLayout(mobilePortrait);
+#endif
 }
 
 void OBSBasic::on_lockDocks_toggled(bool lock)
@@ -258,3 +269,143 @@ void OBSBasic::RepairCustomExtraDockName()
 
 	dock->setObjectName(extraCustomDockNames[idx]);
 }
+
+#if defined(__ANDROID__) || defined(OBS_IOS)
+bool OBSBasic::MobileUsesDesktopLayout() const
+{
+	return !mobilePortrait && TouchTabletClass();
+}
+
+const char *OBSBasic::MobileDockKey() const
+{
+	if (!mobileLayoutReady)
+		return "DockState";
+	if (mobilePortrait)
+		return "DockStatePortrait";
+	return TouchTabletClass() ? "DockState" : "DockStateLandscape";
+}
+
+void OBSBasic::SaveMobileDockState()
+{
+	config_set_string(App()->GetUserConfig(), "BasicWindow", MobileDockKey(), saveState().toBase64().constData());
+}
+
+void OBSBasic::resizeEvent(QResizeEvent *event)
+{
+	OBSMainWindow::resizeEvent(event);
+
+	if (mobileLayoutPending)
+		return;
+
+	mobileLayoutPending = true;
+	QTimer::singleShot(0, this, [this]() {
+		mobileLayoutPending = false;
+		UpdateMobileLayout();
+	});
+}
+
+void OBSBasic::UpdateMobileLayout(bool useScreen)
+{
+	bool portrait;
+	if (useScreen && screen()) {
+		const QSize screenSize = screen()->size();
+		if (screenSize.width() <= 0 || screenSize.height() <= 0)
+			return;
+		portrait = screenSize.height() > screenSize.width();
+	} else {
+		if (width() <= 0 || height() <= 0)
+			return;
+		portrait = height() > width();
+	}
+
+	if (!mobileLayoutReady) {
+		mobileLayoutReady = true;
+		mobilePortrait = portrait;
+		ApplyMobileDockLayout(true);
+		return;
+	}
+
+	if (portrait == mobilePortrait)
+		return;
+
+	SaveMobileDockState();
+	mobilePortrait = portrait;
+	ApplyMobileDockLayout(false);
+}
+
+void OBSBasic::ApplyMobileDockLayout(bool initial)
+{
+	const bool desktop = MobileUsesDesktopLayout();
+
+	if (desktop && initial)
+		return;
+
+	setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+
+	if (!desktop)
+		setDockCornersVertical(!mobilePortrait);
+
+	const char *saved = config_get_string(App()->GetUserConfig(), "BasicWindow", MobileDockKey());
+	bool restored = false;
+	if (saved && *saved)
+		restored = restoreState(QByteArray::fromBase64(QByteArray(saved)));
+
+	if (restored) {
+		if (desktop)
+			setDockCornersVertical(ui->sideDocks->isChecked());
+		return;
+	}
+
+	if (desktop)
+		on_resetDocks_triggered(true);
+	else
+		BuildMobileDockLayout(mobilePortrait);
+}
+
+void OBSBasic::BuildMobileDockLayout(bool portrait)
+{
+	const bool phone = !TouchTabletClass();
+	const Qt::DockWidgetArea area = portrait ? Qt::BottomDockWidgetArea : Qt::RightDockWidgetArea;
+
+	QList<QDockWidget *> all{controlsDock.data(), ui->scenesDock, ui->sourcesDock, ui->mixerDock, ui->transitionsDock};
+	for (QDockWidget *dock : all) {
+		dock->setFloating(false);
+		removeDockWidget(dock);
+	}
+
+	QList<QDockWidget *> primary = all;
+	QList<QDockWidget *> secondary;
+	if (portrait && !phone) {
+		primary = {ui->scenesDock, ui->sourcesDock, ui->transitionsDock};
+		secondary = {controlsDock.data(), ui->mixerDock};
+	}
+
+	setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+	setDockCornersVertical(!portrait);
+
+	addDockWidget(area, primary.first());
+	for (int i = 1; i < primary.size(); i++)
+		tabifyDockWidget(primary.first(), primary[i]);
+
+	if (!secondary.isEmpty()) {
+		splitDockWidget(primary.first(), secondary.first(), Qt::Horizontal);
+		for (int i = 1; i < secondary.size(); i++)
+			tabifyDockWidget(secondary.first(), secondary[i]);
+	}
+
+	for (QDockWidget *dock : all)
+		dock->setVisible(true);
+
+	controlsDock->raise();
+	if (!secondary.isEmpty())
+		ui->scenesDock->raise();
+
+	if (portrait) {
+		resizeDocks({primary.first()}, {height() * 45 / 100}, Qt::Vertical);
+		if (!secondary.isEmpty())
+			resizeDocks({primary.first(), secondary.first()}, {width() / 2, width() / 2}, Qt::Horizontal);
+	} else {
+		resizeDocks({primary.first()}, {width() * 40 / 100}, Qt::Horizontal);
+	}
+}
+#endif
